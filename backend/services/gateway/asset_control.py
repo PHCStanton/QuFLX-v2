@@ -22,6 +22,7 @@ from selenium.webdriver.common.by import By
 from selenium.webdriver.support.ui import WebDriverWait
 from selenium.webdriver.support import expected_conditions as EC
 from selenium.webdriver.common.action_chains import ActionChains
+from selenium.webdriver.common.keys import Keys
 
 logger = logging.getLogger(__name__)
 
@@ -108,6 +109,9 @@ class AssetControl(Capability):
                 ))
             )
             search_input.clear()
+            search_input.send_keys(Keys.CONTROL + "a")
+            search_input.send_keys(Keys.BACKSPACE)
+            time.sleep(0.1)
             search_input.send_keys(asset_name)
             # Wait for asset list to update/filter
             # We can't easily detect "filtered" state, but we can wait for at least one row to be visible
@@ -132,6 +136,9 @@ class AssetControl(Capability):
             target_row = None
             inspected_rows = []
             
+            norm_target = normalize_asset(asset_name)
+                
+            # First pass: try exact match
             for row in asset_rows:
                 if not row.is_displayed():
                     continue
@@ -139,12 +146,26 @@ class AssetControl(Capability):
                 asset_text = row.text or ""
                 if asset_text:
                     inspected_rows.append(asset_text.replace("\n", " ")[:80])
-                norm_target = normalize_asset(asset_name)
                 norm_row = normalize_asset(asset_text)
                 
-                if norm_target in norm_row:
+                if norm_target == norm_row:
                     target_row = row
+                    logger.info("AssetControl: Exact match found for %s (%s)", asset_name, asset_text)
                     break
+            
+            # Second pass: fallback to substring match if no exact match found
+            if not target_row:
+                for row in asset_rows:
+                    if not row.is_displayed():
+                        continue
+                        
+                    asset_text = row.text or ""
+                    norm_row = normalize_asset(asset_text)
+                    
+                    if norm_target in norm_row:
+                        target_row = row
+                        logger.info("AssetControl: Substring match fallback found for %s in %s", asset_name, asset_text)
+                        break
             
             if not target_row:
                 logger.warning("Asset %s not found. Visible candidate rows: %s", asset_name, inspected_rows[:10])
@@ -300,7 +321,10 @@ class AssetControl(Capability):
                   "input[placeholder*='Asset']",
                   "input[placeholder*='asset']",
                   "input[placeholder*='Pair']",
-                  "input[placeholder*='pair']"
+                  "input[placeholder*='pair']",
+                  "input[class*='search']",
+                  "input[class*='asset']",
+                  "input[class*='pair']"
                 ];
                 if (searchSelectors.some((sel) => Array.from(document.querySelectorAll(sel)).some(isVisible))) {
                   return true;

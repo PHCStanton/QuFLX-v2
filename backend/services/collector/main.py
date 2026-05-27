@@ -74,6 +74,11 @@ class CollectorService:
                 "status": "connected",
                 "timestamp": time.time()
             })
+            try:
+                self.publisher.client.set("system:collector:status", "connected", ex=10)
+                logger.info("Collector Service status written to Redis.")
+            except Exception as re:
+                logger.error(f"Failed to write collector status to Redis: {re}")
             
             logger.info("Collector Service started successfully.")
             
@@ -101,6 +106,10 @@ class CollectorService:
                         "status": "connected",
                         "timestamp": now
                     })
+                    try:
+                        self.publisher.client.set("system:collector:status", "connected", ex=10)
+                    except Exception as re:
+                        logger.error(f"Failed to refresh collector status in Redis: {re}")
                     last_heartbeat = now
                 
                 # Fetch new ticks
@@ -144,8 +153,9 @@ class CollectorService:
                 "status": "disconnected",
                 "timestamp": time.time()
             })
+            self.publisher.client.delete("system:collector:status")
         except Exception as e:
-            logger.error(f"Failed to publish disconnect status: {e}")
+            logger.error(f"Failed to clean up Redis collector status: {e}")
 
         self.running = False
         self.connection_manager.disconnect()

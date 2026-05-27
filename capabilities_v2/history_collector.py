@@ -110,12 +110,27 @@ class HistoryCollector(Capability):
         if ctx.driver is None:
             return CapResult(ok=False, error="ctx.driver required")
 
+        # Check if background collector is active
+        is_collector_active = False
         try:
-            from backend.services.collector.interceptor import WebSocketInterceptor
+            from backend.infrastructure.redis_client import RedisClient
+            redis_client = RedisClient()
+            status = redis_client.get_client().get("system:collector:status")
+            if status == "connected":
+                is_collector_active = True
+                logger.info("HistoryCollector: Detected active background collector via Redis status key.")
         except Exception as e:
-            return CapResult(ok=False, error=f"failed to import WebSocketInterceptor: {type(e).__name__}")
+            logger.warning(f"HistoryCollector: failed to check Redis collector status: {e}. Assuming inactive.")
 
-        interceptor = WebSocketInterceptor(ctx.driver)
+        if not is_collector_active:
+            try:
+                from backend.services.collector.interceptor import WebSocketInterceptor
+                interceptor = WebSocketInterceptor(ctx.driver)
+            except Exception as e:
+                return CapResult(ok=False, error=f"failed to import or instantiate WebSocketInterceptor: {type(e).__name__}")
+        else:
+            interceptor = None
+
         target = self._normalize_asset(asset)
 
         # Poll data store first to see if background collector updated it
@@ -143,59 +158,88 @@ class HistoryCollector(Capability):
                 ) for c in current_candles]
                 break
 
-            events = interceptor.fetch_history_events()
-            if events:
-                logger.info(f"HistoryCollector: Checking {len(events)} events for {asset}...")
-            for ev in events:
-                # Resilient Asset Matching (Fuzzy)
-                # 1. Check explicit fields
-                ev_asset = ev.get("asset") or ev.get("symbol") or ev.get("active")
-                
-                # 2. Check nested candle fields
-                if not ev_asset and "candles" in ev and ev["candles"]:
-                    first_candle = ev["candles"][0]
-                    if isinstance(first_candle, dict):
-                        ev_asset = first_candle.get("asset") or first_candle.get("symbol")
-                
-                # 3. Fuzzy Match Logic
-                is_match = False
-                if ev_asset:
-                    norm_ev_asset = normalize_asset(ev_asset)
-                    if norm_ev_asset == target:
-                        is_match = True
-                else:
-                    # 4. Deep Search: If no explicit asset field, check if target is anywhere in the raw event string
-                    # This is the "functional backup" logic for catching payloads with missing fields
-                    ev_str = str(ev).upper()
-                    if target in ev_str:
-                        logger.info(f"HistoryCollector: Fuzzy match found for {target} in event payload")
-                        is_match = True
-                    elif target.endswith("OTC") and target[:-3] in ev_str and "OTC" in ev_str:
-                        logger.info(f"HistoryCollector: Split fuzzy match found for {target} in event payload")
-                        is_match = True
+            if not is_collector_active and interceptor:
+                events = interceptor.fetch_history_events()
+                if events:
+                    logger.info(f"HistoryCollector: Checking {len(events)} events for {asset}...")
+                for ev in events:
+                    # Resilient Asset Matching (Fuzzy)
+                    # 1. Check explicit fields
+                    ev_asset = ev.get("asset") or ev.get("symbol") or ev.get("active")
+                    
+                    # 2. Check nested candle fields
+                    if not ev_asset and "candles" in ev and ev["candles"]:
+                        first_candle = ev["candles"][0]
+                        if isinstance(first_candle, dict):
+                            ev_asset = first_candle.get("asset") or first_candle.get("symbol")
+                    
+                    # 3. Fuzzy Match Logic
+                    is_match = False
+                    if ev_asset:
+                        norm_ev_asset = normalize_asset(ev_asset)
+                        if norm_ev_asset == target:
+                            is_match = True
+                    else:
+                        # 4. Deep Search: If no explicit asset field, check if target is anywhere in the raw event string
+                        # This is the "functional backup" logic for catching payloads with missing fields
+                        ev_str = str(ev).upper()
+                        if target in ev_str:
+                            logger.info(f"HistoryCollector: Fuzzy match found for {target} in event payload")
+                            is_match = True
+                        elif target.endswith("OTC") and target[:-3] in ev_str and "OTC" in ev_str:
+                            logger.info(f"HistoryCollector: Split fuzzy match found for {target} in event payload")
+                            is_match = True
 
-                if is_match:
-                    history_candles = self._parse_history_payload(ctx, ev, timeframe_min or 1)
-                    if history_candles:
-                        logger.info(f"HistoryCollector: SUCCESS! Captured {len(history_candles)} history candles for {asset}")
-                        break
-                elif ev_asset:
-                    logger.info(f"HistoryCollector: ignoring event for {ev_asset} (target: {asset}/{target})")
-                
-            if history_candles:
-                break
+                    if is_match:
+                        history_candles = self._parse_history_payload(ctx, ev, timeframe_min or 1)
+                        if history_candles:
+                            logger.info(f"HistoryCollector: SUCCESS! Captured {len(history_candles)} history candles for {asset}")
+                            break
+                    elif ev_asset:
+                        logger.info(f"HistoryCollector: ignoring event for {ev_asset} (target: {asset}/{target})")
+                    
+                if history_candles:
+                    break
             time.sleep(0.5)
+
+        # One last query to the data store if history_candles is still empty
+        if not history_candles:
+            current_candles = read_candles(target, tf_str)
+            if current_candles:
+                logger.info("HistoryCollector: Using latest candles from data store at the end of wait period.")
+                history_candles = [Candle(
+                    timestamp=float(c["timestamp"]),
+                    open=float(c["open"]),
+                    high=float(c["high"]),
+                    low=float(c["low"]),
+                    close=float(c["close"]),
+                    volume=float(c.get("volume", 0.0))
+                ) for c in current_candles]
 
         deadline = time.time() + max(0.0, float(duration_s))
         ticks: List[Any] = []
         while time.time() < deadline:
-            for t in interceptor.fetch_ticks():
-                if getattr(t, "asset", None) == target:
-                    ticks.append(t)
+            if not is_collector_active and interceptor:
+                for t in interceptor.fetch_ticks():
+                    if getattr(t, "asset", None) == target:
+                        ticks.append(t)
             time.sleep(0.25)
 
         tf = timeframe_min if timeframe_min is not None else 1
         tick_candles = self._aggregate_ticks_to_candles(ticks, tf)
+
+        # Final query to capture any background updates during tick duration
+        if is_collector_active:
+            latest_candles = read_candles(target, tf_str)
+            if latest_candles:
+                history_candles = [Candle(
+                    timestamp=float(c["timestamp"]),
+                    open=float(c["open"]),
+                    high=float(c["high"]),
+                    low=float(c["low"]),
+                    close=float(c["close"]),
+                    volume=float(c.get("volume", 0.0))
+                ) for c in latest_candles]
 
         merged_map = {c.timestamp: c for c in history_candles}
         for c in tick_candles:
@@ -234,16 +278,31 @@ class HistoryCollector(Capability):
                 error_code="chrome_not_connected"
             )
 
+        # Check if background collector is active
+        is_collector_active = False
         try:
-            from backend.services.collector.interceptor import WebSocketInterceptor
+            from backend.infrastructure.redis_client import RedisClient
+            redis_client = RedisClient()
+            status = redis_client.get_client().get("system:collector:status")
+            if status == "connected":
+                is_collector_active = True
+                logger.info("HistoryCollector: Detected active background collector via Redis status key.")
         except Exception as e:
-            return CapResult(
-                ok=False, 
-                error=f"Failed to import WebSocketInterceptor: {type(e).__name__}",
-                error_code="collector_not_running"
-            )
+            logger.warning(f"HistoryCollector: failed to check Redis collector status: {e}. Assuming inactive.")
 
-        interceptor = WebSocketInterceptor(ctx.driver)
+        if not is_collector_active:
+            try:
+                from backend.services.collector.interceptor import WebSocketInterceptor
+                interceptor = WebSocketInterceptor(ctx.driver)
+            except Exception as e:
+                return CapResult(
+                    ok=False, 
+                    error=f"Failed to import or instantiate WebSocketInterceptor: {type(e).__name__}",
+                    error_code="collector_not_running"
+                )
+        else:
+            interceptor = None
+
         target = self._normalize_asset(asset)
 
         history_candles: List[Candle] = []
@@ -272,41 +331,56 @@ class HistoryCollector(Capability):
                 ) for c in current_candles]
                 break
 
-            events = interceptor.fetch_history_events()
-            if events:
-                logger.info(f"HistoryCollector: Checking {len(events)} events for {asset}...")
-            for ev in events:
-                ev_asset = ev.get("asset") or ev.get("symbol") or ev.get("active")
-                
-                if not ev_asset and "candles" in ev and ev["candles"]:
-                    first_candle = ev["candles"][0]
-                    if isinstance(first_candle, dict):
-                        ev_asset = first_candle.get("asset") or first_candle.get("symbol")
-                
-                is_match = False
-                if ev_asset:
-                    norm_ev_asset = normalize_asset(ev_asset)
-                    if norm_ev_asset == target:
-                        is_match = True
-                else:
-                    ev_str = str(ev).upper()
-                    if target in ev_str:
-                        logger.info(f"HistoryCollector: Fuzzy match found for {target} in event payload")
-                        is_match = True
-                    elif target.endswith("OTC") and target[:-3] in ev_str and "OTC" in ev_str:
-                        logger.info(f"HistoryCollector: Split fuzzy match found for {target} in event payload")
-                        is_match = True
+            if not is_collector_active and interceptor:
+                events = interceptor.fetch_history_events()
+                if events:
+                    logger.info(f"HistoryCollector: Checking {len(events)} events for {asset}...")
+                for ev in events:
+                    ev_asset = ev.get("asset") or ev.get("symbol") or ev.get("active")
+                    
+                    if not ev_asset and "candles" in ev and ev["candles"]:
+                        first_candle = ev["candles"][0]
+                        if isinstance(first_candle, dict):
+                            ev_asset = first_candle.get("asset") or first_candle.get("symbol")
+                    
+                    is_match = False
+                    if ev_asset:
+                        norm_ev_asset = normalize_asset(ev_asset)
+                        if norm_ev_asset == target:
+                            is_match = True
+                    else:
+                        ev_str = str(ev).upper()
+                        if target in ev_str:
+                            logger.info(f"HistoryCollector: Fuzzy match found for {target} in event payload")
+                            is_match = True
+                        elif target.endswith("OTC") and target[:-3] in ev_str and "OTC" in ev_str:
+                            logger.info(f"HistoryCollector: Split fuzzy match found for {target} in event payload")
+                            is_match = True
 
-                if is_match:
-                    history_candles = self._parse_history_payload(ctx, ev, timeframe_min or 1)
-                    if history_candles:
-                        logger.info(f"HistoryCollector: SUCCESS! Captured {len(history_candles)} historical candles for {asset}.")
-                        break
-                elif ev_asset:
-                    logger.info(f"HistoryCollector: ignoring event for {ev_asset} (target: {asset}/{target})")
-            if history_candles:
-                break
+                    if is_match:
+                        history_candles = self._parse_history_payload(ctx, ev, timeframe_min or 1)
+                        if history_candles:
+                            logger.info(f"HistoryCollector: SUCCESS! Captured {len(history_candles)} historical candles for {asset}.")
+                            break
+                    elif ev_asset:
+                        logger.info(f"HistoryCollector: ignoring event for {ev_asset} (target: {asset}/{target})")
+                if history_candles:
+                    break
             time.sleep(0.5)
+
+        # One last query to the data store if history_candles is still empty
+        if not history_candles:
+            current_candles = read_candles(target, tf_str)
+            if current_candles:
+                logger.info("HistoryCollector: Using latest candles from data store at the end of wait period.")
+                history_candles = [Candle(
+                    timestamp=float(c["timestamp"]),
+                    open=float(c["open"]),
+                    high=float(c["high"]),
+                    low=float(c["low"]),
+                    close=float(c["close"]),
+                    volume=float(c.get("volume", 0.0))
+                ) for c in current_candles]
 
         if history_candles:
             tick_duration = min(2.0, float(duration_s)) if duration_s > 0 else 0.0
@@ -318,14 +392,28 @@ class HistoryCollector(Capability):
         deadline = time.time() + tick_duration
         ticks: List[Any] = []
         while time.time() < deadline:
-            for t in interceptor.fetch_ticks():
-                if getattr(t, "asset", None) == target:
-                    ticks.append(t)
+            if not is_collector_active and interceptor:
+                for t in interceptor.fetch_ticks():
+                    if getattr(t, "asset", None) == target:
+                        ticks.append(t)
             time.sleep(0.25)
 
         tf = timeframe_min if timeframe_min is not None else 1
         tick_candles = self._aggregate_ticks_to_candles(ticks, tf)
         
+        # Final query to capture any background updates during tick duration
+        if is_collector_active:
+            latest_candles = read_candles(target, tf_str)
+            if latest_candles:
+                history_candles = [Candle(
+                    timestamp=float(c["timestamp"]),
+                    open=float(c["open"]),
+                    high=float(c["high"]),
+                    low=float(c["low"]),
+                    close=float(c["close"]),
+                    volume=float(c.get("volume", 0.0))
+                ) for c in latest_candles]
+
         merged_map = {c.timestamp: c for c in history_candles}
         for c in tick_candles:
             if c.timestamp in merged_map:
