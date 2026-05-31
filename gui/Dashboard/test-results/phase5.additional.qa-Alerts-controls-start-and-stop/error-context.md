@@ -1,0 +1,193 @@
+# Page snapshot
+
+```yaml
+- generic [ref=e4]:
+  - generic [ref=e5]:
+    - button "Toggle sidebar" [ref=e8] [cursor=pointer]:
+      - img [ref=e9]
+    - navigation [ref=e11]:
+      - img [ref=e15] [cursor=pointer]
+      - img [ref=e22] [cursor=pointer]
+      - img [ref=e26] [cursor=pointer]
+      - img [ref=e34] [cursor=pointer]
+      - img [ref=e40] [cursor=pointer]
+      - img [ref=e46] [cursor=pointer]
+      - img [ref=e50] [cursor=pointer]
+      - img [ref=e55] [cursor=pointer]
+    - generic [ref=e59]:
+      - generic [ref=e60]: "09"
+      - generic [ref=e61]: "25"
+      - generic [ref=e62]: "06"
+      - generic [ref=e63]: PM
+  - generic [ref=e64]:
+    - banner [ref=e65]:
+      - generic [ref=e66]:
+        - generic [ref=e67]:
+          - generic [ref=e68]:
+            - img [ref=e69]
+            - generic [ref=e71]: No Chrome
+          - generic [ref=e72]:
+            - generic [ref=e73]:
+              - img [ref=e74]
+              - generic [ref=e78]: Redis
+            - generic [ref=e79]:
+              - img [ref=e80]
+              - generic [ref=e84]: Chrome
+            - generic [ref=e85]: •
+            - generic [ref=e86]: "Checked: Just now"
+          - button "Check status now" [ref=e87] [cursor=pointer]:
+            - img [ref=e88]
+        - generic [ref=e91]: WS
+        - button "Chrome" [ref=e93] [cursor=pointer]:
+          - generic [ref=e94]: Chrome
+        - button "Stream" [ref=e96] [cursor=pointer]:
+          - generic [ref=e97]: Stream
+        - button "SSID" [ref=e99] [cursor=pointer]:
+          - generic [ref=e100]: SSID
+      - button "Profile QuFLX Trader" [ref=e104] [cursor=pointer]:
+        - img "Profile" [ref=e105]
+        - generic [ref=e106]: QuFLX Trader
+    - main [ref=e107]:
+      - generic [ref=e108]:
+        - generic [ref=e110]:
+          - generic [ref=e111]:
+            - generic [ref=e112]:
+              - button "AUDNZDOTC" [ref=e116] [cursor=pointer]:
+                - generic [ref=e117]: AUDNZDOTC
+                - img [ref=e119]
+              - button "1 Minute" [ref=e124] [cursor=pointer]:
+                - generic [ref=e125]: 1 Minute
+                - generic [ref=e126]:
+                  - img [ref=e127]
+                  - img [ref=e130]
+              - button "Sync TimeFrame" [ref=e133] [cursor=pointer]:
+                - img:
+                  - generic: SY
+                  - generic: NC
+              - button "CSV Mode..." [ref=e137] [cursor=pointer]:
+                - generic [ref=e138]: CSV Mode...
+                - generic [ref=e139]:
+                  - img [ref=e140]
+                  - img [ref=e143]
+              - button "+ Indicator" [ref=e148] [cursor=pointer]:
+                - generic [ref=e149]: + Indicator
+                - generic [ref=e150]:
+                  - img [ref=e151]
+                  - img [ref=e155]
+              - button "Refresh Indicators" [ref=e157] [cursor=pointer]:
+                - img [ref=e158]
+              - button "Refresh current asset history from payload" [ref=e163] [cursor=pointer]:
+                - img [ref=e164]
+            - generic [ref=e166]:
+              - button "0" [ref=e168] [cursor=pointer]:
+                - img [ref=e169]
+                - generic [ref=e173]: "0"
+                - img [ref=e174]
+              - generic [ref=e176]:
+                - button "Capture chart screenshot" [ref=e177] [cursor=pointer]:
+                  - img [ref=e178]
+                - button "Ask AI about current market context" [ref=e181] [cursor=pointer]:
+                  - img [ref=e182]:
+                    - generic [ref=e197]: AI
+          - generic [ref=e198]:
+            - generic [ref=e200]: Offline
+            - table [ref=e205]:
+              - row [ref=e206]:
+                - cell
+                - cell [ref=e207]:
+                  - link "Charting by TradingView" [ref=e211] [cursor=pointer]:
+                    - /url: https://www.tradingview.com/?utm_medium=lwc-link&utm_campaign=lwc-chart&utm_source=localhost/
+                    - img [ref=e212]
+                - cell [ref=e216]
+              - row [ref=e220]:
+                - cell
+                - cell [ref=e221]
+                - cell [ref=e225]
+        - separator [ref=e228]
+        - generic [ref=e230]:
+          - generic [ref=e231]:
+            - button "Global Controls" [expanded] [ref=e232] [cursor=pointer]:
+              - heading "Global Controls" [level=3] [ref=e234]
+              - img [ref=e236]
+            - generic [ref=e238]:
+              - generic [ref=e239]: ⚠️ Backend Connecting...
+              - generic [ref=e240]:
+                - generic [ref=e241] [cursor=pointer]:
+                  - generic [ref=e242]: DEMO
+                  - button "Switch to real mode" [ref=e243]
+                  - generic [ref=e245]: REAL
+                - button "Connect Session" [ref=e246] [cursor=pointer]:
+                  - img [ref=e247]
+              - generic [ref=e250]:
+                - generic [ref=e251]:
+                  - generic [ref=e252]: Available Balance
+                  - generic [ref=e255]: OFFLINE
+                - generic [ref=e256]:
+                  - generic [ref=e257]: —
+                  - generic [ref=e258]: "Synced: —"
+              - paragraph [ref=e260]: SSID configuration is in Settings Panel
+              - generic [ref=e261]:
+                - generic [ref=e262]:
+                  - button "Fetch latest asset list" [ref=e263] [cursor=pointer]:
+                    - img [ref=e264]
+                  - generic [ref=e269]: Refresh
+                - generic [ref=e270]:
+                  - button "A" [ref=e271] [cursor=pointer]:
+                    - generic [ref=e272]:
+                      - img [ref=e273]
+                      - generic: A
+                  - generic [ref=e278]: Auto
+                - generic [ref=e279]:
+                  - button "Toggle OTC Assets" [ref=e280] [cursor=pointer]:
+                    - img [ref=e281]
+                  - generic [ref=e287]: OTC
+                - generic [ref=e288]:
+                  - button "Tick Logging" [ref=e289] [cursor=pointer]:
+                    - img [ref=e290]
+                  - generic [ref=e294]: Ticks
+                - generic [ref=e295]:
+                  - button "Toggle Alert Monitor (Also activates Ticks)" [ref=e296] [cursor=pointer]:
+                    - img [ref=e297]
+                  - generic [ref=e299]: Alerts
+          - generic [ref=e302]:
+            - generic [ref=e303]:
+              - button "Asset Selection" [expanded] [ref=e304] [cursor=pointer]:
+                - heading "Asset Selection" [level=3] [ref=e306]
+                - img [ref=e308]
+              - generic [ref=e310]:
+                - generic [ref=e311]:
+                  - generic [ref=e312]:
+                    - generic [ref=e313]: Max Assets
+                    - spinbutton "Maximum number of assets to star" [ref=e314]: "5"
+                  - generic [ref=e315]:
+                    - generic [ref=e316]: Min Payout %
+                    - spinbutton "Minimum payout percentage to consider" [ref=e317]: "92"
+                - generic [ref=e318]:
+                  - generic [ref=e319]:
+                    - generic [ref=e320]: Include Assets (Optional)
+                    - textbox "Always include and prioritize these assets" [ref=e321]:
+                      - /placeholder: e.g., EURUSDOTC, GBPUSDOTC
+                    - generic [ref=e323]: No included assets
+                  - generic [ref=e324]:
+                    - generic [ref=e325]: Ignore Assets (Optional)
+                    - textbox "Always ignore these assets" [ref=e326]:
+                      - /placeholder: e.g., EURUSD, AUDCADOTC
+                    - generic [ref=e328]: No ignored assets
+            - generic [ref=e334]:
+              - button "92% Payout Assets 0 92% Assets Ticker View" [expanded] [ref=e335] [cursor=pointer]:
+                - heading "92% Payout Assets 0" [level=3] [ref=e338]:
+                  - text: 92% Payout Assets
+                  - generic [ref=e339]: "0"
+                  - img [ref=e341]
+                - generic [ref=e344]:
+                  - generic [ref=e351]:
+                    - generic [ref=e352]: 92% Assets
+                    - generic [ref=e353]: Ticker View
+                  - img [ref=e354]
+              - generic:
+                - generic [ref=e357]:
+                  - img [ref=e358]
+                  - textbox "Search assets..." [ref=e361]
+                - generic [ref=e362]: No assets match your search.
+    - contentinfo [ref=e363]: Copyright © 2026 QuFLX. All rights Reserved
+```

@@ -60,6 +60,69 @@ const INDICATOR_SNAPSHOT_MAP = [
   ['S/R Flip', 'sr_flip'],
 ];
 
+const KEY_TO_INDICATOR_TYPE = {
+  // Oscillators:
+  rsi_14: 'rsi',
+  rsi_21: 'rsi',
+  cci: 'cci',
+  macd_histogram: 'macd',
+  macd: 'macd',
+  macd_signal: 'macd',
+  demarker: 'demarker',
+  adx: 'adx',
+  plus_di: 'adx',
+  minus_di: 'adx',
+  atr_14: 'atr',
+  atr_21: 'atr',
+  schaff_tc: 'stc',
+  stoch_k: 'stoch',
+  stoch_d: 'stoch',
+  williams_r: 'williams_r',
+  roc_10: 'roc',
+  
+  // Overlays:
+  supertrend: 'supertrend',
+  supertrend_direction: 'supertrend',
+  ema_16: 'ema',
+  ema_21: 'ema',
+  ema_50: 'ema',
+  ema_100: 'ema',
+  bb_middle: 'bollinger_bands',
+  bb_upper: 'bollinger_bands',
+  bb_lower: 'bollinger_bands',
+  bb_width: 'bollinger_bands',
+  support_level: 'support_resistance',
+  resistance_level: 'support_resistance',
+  dist_to_resistance: 'support_resistance',
+  dist_to_support: 'support_resistance',
+  resistance_freshness: 'support_resistance',
+  support_freshness: 'support_resistance',
+  sr_flip: 'support_resistance',
+};
+
+const isKeyVisible = (key, activeIndicators, visibleOscillators) => {
+  if (!Array.isArray(activeIndicators)) return false;
+
+  const resolvedType = KEY_TO_INDICATOR_TYPE[key] || key;
+
+  const activeInd = activeIndicators.find((ind) => {
+    let t = ind.value || ind.type || '';
+    if (t === 'macd_histogram') t = 'macd';
+    return t === resolvedType || ind.key === key;
+  });
+
+  if (!activeInd) return false;
+  if (activeInd.suspended) return false;
+
+  if (activeInd.kind === 'oscillator') {
+    let t = activeInd.value || activeInd.type || '';
+    if (t === 'macd_histogram') t = 'macd';
+    if (visibleOscillators[t] === false) return false;
+  }
+
+  return true;
+};
+
 const getContextWindowSizes = (uiMode) => {
   const mode = String(uiMode || '').toLowerCase();
   if (mode === 'modal') {
@@ -76,7 +139,8 @@ const getContextWindowSizes = (uiMode) => {
     snapshotKeep: 50,
   };
 };
-const buildIndicatorSnapshots = ({ seriesForKey, activeIndicators, snapshotKeep }) => {
+
+const buildIndicatorSnapshots = ({ seriesForKey, activeIndicators, visibleOscillators, snapshotKeep }) => {
   const indicatorSnapshots = {};
 
   if (!seriesForKey || typeof seriesForKey !== 'object') {
@@ -84,6 +148,7 @@ const buildIndicatorSnapshots = ({ seriesForKey, activeIndicators, snapshotKeep 
   }
 
   INDICATOR_SNAPSHOT_MAP.forEach(([name, key]) => {
+    if (!isKeyVisible(key, activeIndicators, visibleOscillators)) return;
     const series = seriesForKey[key];
     if (!Array.isArray(series) || series.length === 0) return;
     indicatorSnapshots[name] = series.slice(-snapshotKeep);
@@ -92,9 +157,13 @@ const buildIndicatorSnapshots = ({ seriesForKey, activeIndicators, snapshotKeep 
   if (Array.isArray(activeIndicators)) {
     activeIndicators.forEach((ind) => {
       if (!ind || !ind.key) return;
-      const series = seriesForKey[ind.key];
       const name = ind.name || ind.key;
-      if (!Array.isArray(series) || series.length === 0 || indicatorSnapshots[name]) return;
+      if (indicatorSnapshots[name]) return;
+
+      if (!isKeyVisible(ind.key, activeIndicators, visibleOscillators)) return;
+
+      const series = seriesForKey[ind.key];
+      if (!Array.isArray(series) || series.length === 0) return;
       indicatorSnapshots[name] = series.slice(-snapshotKeep);
     });
   }
@@ -111,6 +180,7 @@ export const buildAiContext = ({
   activeIndicators,
   selectedAsset,
   selectedTimeframe,
+  visibleOscillators,
   uiMode = 'insights',
 }) => {
   const includeContext = autoIncludeContext !== false;
@@ -133,13 +203,31 @@ export const buildAiContext = ({
 
   const indicatorKey = selectedAsset && selectedTimeframe ? `${selectedAsset}|${selectedTimeframe}` : null;
   const seriesForKey = indicatorKey && indicatorSeries ? indicatorSeries[indicatorKey] : null;
-  const indicatorSnapshots = buildIndicatorSnapshots({ seriesForKey, activeIndicators, snapshotKeep });
+
+  const visibleOscs = visibleOscillators || {};
+
+  const indicatorSnapshots = buildIndicatorSnapshots({
+    seriesForKey,
+    activeIndicators,
+    visibleOscillators: visibleOscs,
+    snapshotKeep,
+  });
 
   return {
     asset: selectedAsset,
     timeframe: selectedTimeframe,
     currentPrice: recentTicks[recentTicks.length - 1]?.price,
-    activeIndicators: Array.isArray(activeIndicators) ? activeIndicators.map((i) => i.name) : [],
+    activeIndicators: Array.isArray(activeIndicators)
+      ? activeIndicators
+          .filter((ind) => {
+            if (ind.suspended) return false;
+            let type = ind.value || ind.type || '';
+            if (type === 'macd_histogram') type = 'macd';
+            if (ind.kind === 'oscillator' && visibleOscs[type] === false) return false;
+            return true;
+          })
+          .map((i) => i.name)
+      : [],
     recentTicks,
     recentCandles,
     indicatorSnapshots,

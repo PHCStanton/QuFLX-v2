@@ -30,8 +30,16 @@ import { timeframeOptions, csvOptions, indicatorOptions } from '../config/chartO
 import IndicatorTimeframeWarning from './IndicatorTimeframeWarning';
 import { getHistoryKey } from '../utils/historyKey';
 
+const selectVisibleOscillators = (state) => state.settings?.analysis?.visibleOscillators;
+const defaultVisibleOscillators = {
+  rsi: true, macd: true, williams_r: true, roc: true,
+  demarker: true, adx: true, atr: true, stc: true,
+  stoch: false, cci: false,
+};
+
 const ChartWorkspace = () => {
   const { settings } = useSettingsStore();
+  const visibleOscillators = useSettingsStore(selectVisibleOscillators) || defaultVisibleOscillators;
   const {
     selectedAsset, setSelectedAsset,
     selectedAssetKey,
@@ -117,7 +125,8 @@ const ChartWorkspace = () => {
     activeIndicators,
     selectedAsset,
     selectedTimeframe,
-    onError: setError
+    onError: setError,
+    visibleOscillators
   });
   const [isAskAiOpen, setIsAskAiOpen] = useState(false);
   const [askAiForceImageDataUrl, setAskAiForceImageDataUrl] = useState(null);
@@ -322,10 +331,16 @@ const ChartWorkspace = () => {
     });
 
   const oscillatorIndicators = useMemo(
-    () => (Array.isArray(activeIndicators)
-      ? activeIndicators.filter((ind) => ind.kind === 'oscillator')
-      : []),
-    [activeIndicators]
+    () => {
+      if (!Array.isArray(activeIndicators)) return [];
+      return activeIndicators.filter((ind) => {
+        if (ind.kind !== 'oscillator' || ind.suspended) return false;
+        let type = ind.type || ind.value || '';
+        if (type === 'macd_histogram') type = 'macd';
+        return visibleOscillators[type] !== false;
+      });
+    },
+    [activeIndicators, visibleOscillators]
   );
 
   useOverlayIndicators({

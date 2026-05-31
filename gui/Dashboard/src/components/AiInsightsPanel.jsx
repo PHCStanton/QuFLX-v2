@@ -15,8 +15,16 @@ import useNaturalVoice from '../hooks/useNaturalVoice';
 import useAiProvidersStore from '../store/aiProvidersStore';
 import AiModelSelector from './AiModelSelector';
 
+const selectVisibleOscillators = (state) => state.settings?.analysis?.visibleOscillators;
+const defaultVisibleOscillators = {
+  rsi: true, macd: true, williams_r: true, roc: true,
+  demarker: true, adx: true, atr: true, stc: true,
+  stoch: false, cci: false,
+};
+
 const AiInsightsPanel = () => {
   const { settings } = useSettingsStore();
+  const visibleOscillators = useSettingsStore(selectVisibleOscillators) || defaultVisibleOscillators;
   const [selectedModel, setSelectedModel] = useState(settings?.ai?.defaultModel || 'grok-4');
   const providers = useAiProvidersStore((state) => state.providers);
   const providersError = useAiProvidersStore((state) => state.error);
@@ -63,6 +71,7 @@ const AiInsightsPanel = () => {
     selectedAsset,
     selectedTimeframe,
     onError: setError,
+    visibleOscillators,
   });
 
   const messagesEndRef = useRef(null);
@@ -168,6 +177,7 @@ const AiInsightsPanel = () => {
       selectedAsset,
       selectedTimeframe,
       uiMode: 'insights',
+      visibleOscillators,
     });
 
     const dataCtx = { ...ctx };
@@ -182,7 +192,7 @@ const AiInsightsPanel = () => {
       base = `${custom}\n\n${base}`;
     }
     return base;
-  }, [selectedAsset, selectedTimeframe, settings?.ai?.customInstructions, marketData, historyCandles, selectedAssetKey, indicatorSeries, activeIndicators]);
+  }, [selectedAsset, selectedTimeframe, settings?.ai?.customInstructions, marketData, historyCandles, selectedAssetKey, indicatorSeries, activeIndicators, visibleOscillators]);
 
   const {
     status: voiceStatus,

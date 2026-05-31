@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import ErrorBoundary from './ErrorBoundary';
-import OscillatorChart from './OscillatorChart';
+import OscillatorContainer from './OscillatorContainer';
 import CollapsiblePanel from './CollapsiblePanel';
 
 const OscillatorPanel = ({
@@ -94,43 +94,24 @@ const OscillatorPanel = ({
           <div className="w-1 h-1 rounded-full bg-gray-500"></div>
         </div>
       </div>
-      <div className="flex flex-col" style={{ height: oscillatorHeight }}>
-        <div className="flex-1 flex flex-col gap-2 overflow-y-auto p-1">
-          {oscillatorIndicators.map((ind) => {
-            const data = seriesForKey && seriesForKey[ind.key] ? seriesForKey[ind.key] : [];
-
-            // Determine type based on indicator value/key
-            let type = 'line';
-            if (ind.key === 'macd_histogram' || ind.value === 'macd_histogram') type = 'macd';
-            else if (ind.value === 'stoch') type = 'stoch';
-            else if (ind.value === 'adx') type = 'adx';
-            else if (ind.value === 'williams_r') type = 'line'; // Standard line
-            else if (ind.value === 'roc') type = 'line'; // Standard line
-
-            return (
-              <div key={ind.id} className="h-48 bg-gray-900/60 border border-gray-800 rounded relative">
-                <ErrorBoundary>
-                  <OscillatorChart
-                    mainChart={mainChart}
-                    data={data} // Primary data (fallback)
-                    allSeries={seriesForKey} // Access to all series
-                    indicator={ind} // Full indicator config
-                    type={type}
-                    title={ind.name || ind.label}
-                    params={ind.params}
-                    indicatorValue={ind.value}
-                    onError={onError}
-                  />
-                </ErrorBoundary>
-                {statusKey === 'loading' && (
-                  <div className="absolute inset-0 bg-black/30 flex items-center justify-center text-[10px] text-gray-300">
-                    Loading {ind.name}...
-                  </div>
-                )}
-              </div>
-            );
-          })}
-        </div>
+      <div className="flex flex-col relative" style={{ height: oscillatorHeight }}>
+        <ErrorBoundary>
+          <OscillatorContainer
+            mainChart={mainChart}
+            selectedAsset={selectedAsset}
+            selectedTimeframe={selectedTimeframe}
+            oscillatorIndicators={oscillatorIndicators}
+            indicatorSeries={indicatorSeries}
+            indicatorStatus={indicatorStatus}
+            onError={onError}
+            height={oscillatorHeight}
+          />
+        </ErrorBoundary>
+        {statusKey === 'loading' && (
+          <div className="absolute inset-0 bg-black/30 flex items-center justify-center text-[10px] text-gray-300 z-10">
+            Loading Indicators...
+          </div>
+        )}
       </div>
     </CollapsiblePanel>
   );

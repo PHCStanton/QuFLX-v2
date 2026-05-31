@@ -17,6 +17,19 @@ import { QFLX_PERSIST_KEYS } from '../store/persistMiddleware';
 import { indicatorOptions } from '../config/chartOptions';
 import useTextToSpeech from '../utils/useTextToSpeech';
 
+const OSCILLATOR_TOGGLES = [
+  { key: 'rsi', label: 'Show RSI', desc: 'Render RSI in the shared oscillator container', isDefaultFalse: false },
+  { key: 'macd', label: 'Show MACD', desc: 'Render MACD lines and histogram in the shared container', isDefaultFalse: false },
+  { key: 'williams_r', label: 'Show Williams %R', desc: 'Render Williams %R in the shared container', isDefaultFalse: false },
+  { key: 'roc', label: 'Show Rate of Change (ROC)', desc: 'Render ROC in the shared container', isDefaultFalse: false },
+  { key: 'demarker', label: 'Show DeMarker', desc: 'Render DeMarker in the shared container', isDefaultFalse: false },
+  { key: 'adx', label: 'Show ADX', desc: 'Render ADX (+DI, -DI) in the shared container', isDefaultFalse: false },
+  { key: 'atr', label: 'Show ATR', desc: 'Render Average True Range in the shared container', isDefaultFalse: false },
+  { key: 'stc', label: 'Show Schaff Trend Cycle (STC)', desc: 'Render STC in the shared container', isDefaultFalse: false },
+  { key: 'stoch', label: 'Show Stochastic', desc: 'Render Stochastic in the shared container (Disabled by default)', isDefaultFalse: true },
+  { key: 'cci', label: 'Show CCI', desc: 'Render Commodity Channel Index in the shared container (Disabled by default)', isDefaultFalse: true },
+];
+
 const SettingsPanel = () => {
   const { settings, updateSection, resetAll, saveSettings } = useSettingsStore();
   const { connect, isConnecting, connectError, isConnected, isDemoMode,
@@ -674,6 +687,27 @@ const SettingsPanel = () => {
               onChange={() => updateSection('analysis', { showChartWatermark: settings.analysis.showChartWatermark === false })}
             />
           </SettingRow>
+          {OSCILLATOR_TOGGLES.map(({ key, label, desc, isDefaultFalse }) => {
+            const isChecked = isDefaultFalse
+              ? !!settings.analysis.visibleOscillators?.[key]
+              : settings.analysis.visibleOscillators?.[key] !== false;
+
+            return (
+              <SettingRow key={key} label={label} description={desc}>
+                <NeomorphicSwitch
+                  checked={isChecked}
+                  onChange={() => updateSection('analysis', {
+                    visibleOscillators: {
+                      ...settings.analysis.visibleOscillators,
+                      [key]: isDefaultFalse
+                        ? !settings.analysis.visibleOscillators?.[key]
+                        : settings.analysis.visibleOscillators?.[key] === false
+                    }
+                  })}
+                />
+              </SettingRow>
+            );
+          })}
         </CollapsiblePanel>
 
         {/* AI Assistant */}

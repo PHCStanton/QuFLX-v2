@@ -19,12 +19,20 @@ import IndicatorSettingsModal from '../IndicatorSettingsModal';
 import { X, FileText, Layers, Camera, Brain } from 'lucide-react';
 import { indicatorOptions } from '../../config/chartOptions';
 
+const selectVisibleOscillators = (state) => state.settings?.analysis?.visibleOscillators;
+const defaultVisibleOscillators = {
+  rsi: true, macd: true, williams_r: true, roc: true,
+  demarker: true, adx: true, atr: true, stc: true,
+  stoch: false, cci: false,
+};
+
 /**
  * StrategyLabChartWorkspace - Full-width lab chart container
  * Displays Strategy Lab chart when a file is promoted to main view
  */
 const StrategyLabChartWorkspace = () => {
   const { settings } = useSettingsStore();
+  const visibleOscillators = useSettingsStore(selectVisibleOscillators) || defaultVisibleOscillators;
 
   const {
     selectedStrategyFileId,
@@ -82,6 +90,7 @@ const StrategyLabChartWorkspace = () => {
     indicatorSeries,
     activeIndicators,
     onError: setError,
+    visibleOscillators,
   });
 
   // Handle close - return to live chart

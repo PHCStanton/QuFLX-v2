@@ -39,6 +39,7 @@ const useAskAi = ({
   selectedAsset,
   selectedTimeframe,
   onError,
+  visibleOscillators,
 }) => {
   const [isAsking, setIsAsking] = useState(false);
   const abortRef = useRef(null);
@@ -93,6 +94,7 @@ const useAskAi = ({
       selectedAsset,
       selectedTimeframe,
       uiMode,
+      visibleOscillators,
     });
 
     if (responseVerbosity) {
@@ -233,6 +235,7 @@ const useAskAi = ({
     selectedAsset,
     selectedTimeframe,
     onError,
+    visibleOscillators,
   ]);
 
   return { isAsking, ask, abort };

@@ -240,6 +240,7 @@ const AskAiModal = ({
       selectedAsset: asset,
       selectedTimeframe: timeframe,
       uiMode: 'modal',
+      settings,
     });
 
     const dataCtx = { ...ctx };
@@ -254,7 +255,7 @@ const AskAiModal = ({
       base = `${custom}\n\n${base}`;
     }
     return base;
-  }, [conversationMode, asset, timeframe, customInstructions, marketData, historyCandles, selectedAssetKey, indicatorSeries, activeIndicators]);
+  }, [conversationMode, asset, timeframe, customInstructions, marketData, historyCandles, selectedAssetKey, indicatorSeries, activeIndicators, settings]);
 
   const {
     status: voiceStatus,

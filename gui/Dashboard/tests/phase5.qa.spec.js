@@ -34,6 +34,9 @@ test.describe('Phase 5 QA smoke', () => {
     await page.getByRole('button', { name: '+ Indicator' }).click();
     await page.locator('div.absolute.z-50').getByText('RSI', { exact: true }).click();
 
+    // Open Active Indicators popover to make badge visible
+    await page.getByTitle(/Active Indicators/).click();
+
     const badgeLabel = page.locator('span.text-accent-green.font-bold', { hasText: 'RSI' });
     await expect(badgeLabel).toBeVisible();
     const rsiBadge = badgeLabel.locator('..');
@@ -58,6 +61,9 @@ test.describe('Phase 5 QA smoke', () => {
 
     await page.getByRole('button', { name: '+ Indicator' }).click();
     await page.locator('div.absolute.z-50').getByText('RSI', { exact: true }).click();
+
+    // Open Active Indicators popover to make badge visible
+    await page.getByTitle(/Active Indicators/).click();
 
     const badge = page.getByText('RSI', { exact: true }).first();
     await expect(badge).toBeVisible();

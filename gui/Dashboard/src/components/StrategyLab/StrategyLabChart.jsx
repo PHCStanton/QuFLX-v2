@@ -15,6 +15,14 @@ import useLabDataLoader from '../../hooks/useLabDataLoader';
 import useLabMarkers from '../../hooks/useLabMarkers';
 import useLabIndicators from '../../hooks/useLabIndicators';
 import useMarketStore from '../../store/marketStore';
+import useSettingsStore from '../../store/settingsStore';
+
+const selectVisibleOscillators = (state) => state.settings?.analysis?.visibleOscillators;
+const defaultVisibleOscillators = {
+  rsi: true, macd: true, williams_r: true, roc: true,
+  demarker: true, adx: true, atr: true, stc: true,
+  stoch: false, cci: false,
+};
 
 /**
  * StrategyLabChart - Orchestrates lab data visualization
@@ -202,12 +210,20 @@ const StrategyLabChart = ({ fileId, entries = [], regime, onError }) => {
     onError,
   });
 
+  const visibleOscillators = useSettingsStore(selectVisibleOscillators) || defaultVisibleOscillators;
+
   // Oscillator indicators (kind === 'oscillator')
   const oscillatorIndicators = useMemo(
-    () => (Array.isArray(activeIndicators)
-      ? activeIndicators.filter((ind) => ind.kind === 'oscillator')
-      : []),
-    [activeIndicators]
+    () => {
+      if (!Array.isArray(activeIndicators)) return [];
+      return activeIndicators.filter((ind) => {
+        if (ind.kind !== 'oscillator' || ind.suspended) return false;
+        let type = ind.type || ind.value || '';
+        if (type === 'macd_histogram') type = 'macd';
+        return visibleOscillators[type] !== false;
+      });
+    },
+    [activeIndicators, visibleOscillators]
   );
 
   // Crosshair / Tooltip logic

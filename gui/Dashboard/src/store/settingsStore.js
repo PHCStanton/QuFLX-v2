@@ -122,7 +122,7 @@ const defaultSettings = {
     showIndicatorPriceLabels: true,
     showChartTooltip: true,
     showChartWatermark: true,
-    visibleOscillators: { rsi: true, macd: true, stoch: true, cci: true },
+    visibleOscillators: { rsi: true, macd: true, williams_r: true, roc: true, demarker: true, adx: true, atr: true, stc: true, stoch: false, cci: false },
   },
   ai: {
     responseVerbosity: 'balanced',
@@ -254,6 +254,11 @@ const normalizeSettings = (settings) => {
       ...(defaultSettings.liveTrading || {}),
       ...(s.liveTrading || {}),
     },
+  };
+
+  merged.analysis.visibleOscillators = {
+    ...defaultSettings.analysis.visibleOscillators,
+    ...(merged.analysis.visibleOscillators || {}),
   };
 
   merged.global.theme = normalizeTheme(merged.global.theme);
