@@ -1,0 +1,296 @@
+﻿diff --git a/backend/tests/test_history_delete_routes.py b/backend/tests/test_history_delete_routes.py
+new file mode 100644
+index 0000000..29c0126
+--- /dev/null
++++ b/backend/tests/test_history_delete_routes.py
+@@ -0,0 +1,290 @@
++import json
++
++import pytest
++from fastapi import FastAPI
++from fastapi.testclient import TestClient
++from unittest.mock import patch, AsyncMock, MagicMock, mock_open
++
++@pytest.fixture()
++def history_app():
++    from backend.services.gateway.routes import history
++    app = FastAPI()
++    app.include_router(history.router, prefix="/api/v1/history")
++    return app
++
++def test_delete_history_endpoint(history_app):
++    with patch("backend.utils.data_store.delete_candles", return_value=3) as mock_delete:
++        client = TestClient(history_app)
++        res = client.delete("/api/v1/history/EURUSD?timeframe=5")
++        
++        assert res.status_code == 200
++        body = res.json()
++        assert body["ok"] is True
++        assert body["asset"] == "EURUSD"
++        assert body["timeframe"] == "5"
++        assert body["files_deleted"] == 3
++        mock_delete.assert_called_once_with("EURUSD", "5m")
++
++def test_delete_history_endpoint_no_timeframe(history_app):
++    with patch("backend.utils.data_store.delete_candles", return_value=5) as mock_delete:
++        client = TestClient(history_app)
++        res = client.delete("/api/v1/history/EURUSD")
++        
++        assert res.status_code == 200
++        body = res.json()
++        assert body["ok"] is True
++        assert body["asset"] == "EURUSD"
++        assert body["timeframe"] is None
++        assert body["files_deleted"] == 5
++        mock_delete.assert_called_once_with("EURUSD", None)
++
++def test_get_history_missing_returns_404(history_app):
++    with patch("backend.services.gateway.routes.history.read_candles", return_value=[]), \
++         patch("backend.services.gateway.routes.history.get_recent_history_file", return_value=None):
++        client = TestClient(history_app)
++        res = client.get("/api/v1/history/EURUSD?timeframe=1")
++
++        assert res.status_code == 404
++        assert "No history found for EURUSD" in res.json()["detail"]
++
++def test_get_history_returns_primary_shape_and_legacy_aliases(history_app):
++    candles = [
++        {"timestamp": 1700000000, "open": 1.1, "high": 1.2, "low": 1.0, "close": 1.15, "volume": 10}
++    ]
++    with patch("backend.services.gateway.routes.history.read_candles", return_value=candles) as mock_read:
++        client = TestClient(history_app)
++        res = client.get("/api/v1/history/eurusd_otc?timeframe=1&num_candles=25")
++
++        assert res.status_code == 200
++        body = res.json()
++        assert body["ok"] is True
++        assert body["asset"] == "EURUSDOTC"
++        assert body["candles"] == body["data"]
++        assert body["file_path"] == body["file"]
++        assert body["count"] == 1
++        assert res.headers["x-qflx-deprecated-response-fields"] == "data,file"
++        assert "x-qflx-deprecated-query-params" not in res.headers
++        mock_read.assert_called_once_with("EURUSDOTC", "1m", limit=25)
++
++def test_get_history_limit_alias_remains_backward_compatible(history_app):
++    candles = [
++        {"timestamp": 1700000000, "open": 1.1, "high": 1.2, "low": 1.0, "close": 1.15, "volume": 10}
++    ]
++    with patch("backend.services.gateway.routes.history.read_candles", return_value=candles) as mock_read:
++        client = TestClient(history_app)
++        res = client.get("/api/v1/history/EURUSD?timeframe=1&num_candles=100&limit=7")
++
++        assert res.status_code == 200
++        assert res.json()["candles"] == candles
++        assert res.headers["x-qflx-deprecated-response-fields"] == "data,file"
++        assert res.headers["x-qflx-deprecated-query-params"] == "limit; use num_candles"
++        mock_read.assert_called_once_with("EURUSD", "1m", limit=7)
++
++def test_delete_history_rejects_seconds_timeframe(history_app):
++    client = TestClient(history_app)
++    res = client.delete("/api/v1/history/EURUSD?timeframe=15s")
++
++    assert res.status_code == 400
++    assert "unsupported timeframe" in res.json()["detail"]
++
++def test_collect_history_rejects_seconds_timeframe(history_app):
++    client = TestClient(history_app)
++    res = client.post("/api/v1/history/collect-history", json={"timeframe": "15s", "duration": 5})
++
++    assert res.status_code == 400
++    assert "unsupported timeframe" in res.json()["detail"]
++
++def test_append_candle_data_store_failure_returns_500_without_legacy_fallback(history_app):
++    candle = {"timestamp": 1700000000, "open": 1.1, "high": 1.2, "low": 1.0, "close": 1.15, "volume": 10}
++    with patch("backend.services.gateway.routes.history.upsert_candles", side_effect=RuntimeError("disk full")) as mock_upsert, \
++         patch("backend.services.gateway.routes.history.append_candle_to_history") as mock_legacy:
++        client = TestClient(history_app)
++        res = client.post(
++            "/api/v1/history/append-candle",
++            json={"asset": "eurusd_otc", "timeframe": "1m", "candle": candle},
++        )
++
++        assert res.status_code == 500
++        assert "Failed to persist candle: disk full" in res.json()["detail"]
++        mock_upsert.assert_called_once()
++        mock_legacy.assert_not_called()
++
++@pytest.mark.parametrize("timeframe", ["15s", "ticks"])
++def test_append_candle_rejects_unsupported_timeframes_before_writing(history_app, timeframe):
++    candle = {"timestamp": 1700000000, "open": 1.1, "high": 1.2, "low": 1.0, "close": 1.15, "volume": 10}
++    with patch("backend.services.gateway.routes.history.upsert_candles") as mock_upsert, \
++         patch("backend.services.gateway.routes.history.append_candle_to_history") as mock_legacy:
++        client = TestClient(history_app)
++        res = client.post(
++            "/api/v1/history/append-candle",
++            json={"asset": "EURUSD", "timeframe": timeframe, "candle": candle},
++        )
++
++        assert res.status_code == 400
++        assert "unsupported timeframe" in res.json()["detail"]
++        mock_upsert.assert_not_called()
++        mock_legacy.assert_not_called()
++
++def test_append_candle_zero_written_returns_500_without_legacy_fallback(history_app):
++    candle = {"timestamp": 1700000000, "open": 1.1, "high": 1.2, "low": 1.0, "close": 1.15, "volume": 10}
++    with patch("backend.services.gateway.routes.history.upsert_candles", return_value=0) as mock_upsert, \
++         patch("backend.services.gateway.routes.history.append_candle_to_history") as mock_legacy:
++        client = TestClient(history_app)
++        res = client.post(
++            "/api/v1/history/append-candle",
++            json={"asset": "EURUSD", "timeframe": "1m", "candle": candle},
++        )
++
++        assert res.status_code == 500
++        assert "zero candles written" in res.json()["detail"]
++        mock_upsert.assert_called_once()
++        mock_legacy.assert_not_called()
++
++def test_collect_history_starts_background_process_and_returns_pid(history_app):
++    fake_proc = MagicMock()
++    fake_proc.pid = 4321
++
++    with patch("backend.services.gateway.routes.history.os.makedirs") as mock_makedirs, \
++         patch("builtins.open", mock_open()) as mock_log_open, \
++         patch("subprocess.Popen", return_value=fake_proc) as mock_popen:
++        client = TestClient(history_app)
++        res = client.post("/api/v1/history/collect-history", json={"timeframe": "5m", "duration": 7})
++
++        assert res.status_code == 200
++        body = res.json()
++        assert body["status"] == "started"
++        assert body["pid"] == 4321
++        assert body["log_path"].endswith(".log")
++        mock_makedirs.assert_called_once()
++        mock_log_open.assert_called_once()
++        mock_popen.assert_called_once()
++        popen_args, popen_kwargs = mock_popen.call_args
++        assert "collect_history" in popen_args[0]
++        assert "--verbose" in popen_args[0]
++        assert json.loads(popen_args[0][popen_args[0].index("--inputs") + 1]) == {"duration": 7, "timeframe": "5m"}
++        assert popen_kwargs["stderr"] is not None
++        assert popen_kwargs["env"]["PYTHONIOENCODING"] == "utf-8"
++
++def test_bootstrap_history_polls_collector_owned_store(history_app):
++    fresh_candles = [
++        {"timestamp": 120.0, "open": 1.1, "high": 1.2, "low": 1.0, "close": 1.15, "volume": 5.0}
++    ]
++    with patch("backend.services.gateway.routes.history.read_candles", return_value=[]), \
++         patch("backend.services.gateway.routes.history._select_asset_in_ui", new=AsyncMock(return_value={"ok": True})) as mock_select, \
++         patch("backend.services.gateway.routes.history._poll_for_fresh_candles", new=AsyncMock(return_value=fresh_candles)) as mock_poll:
++        client = TestClient(history_app)
++        res = client.post("/api/v1/history/bootstrap-history", json={"asset": "eurusd_otc", "timeframe": "1m", "duration": 1})
++
++        assert res.status_code == 200
++        body = res.json()
++        assert body["ok"] is True
++        assert body["asset"] == "EURUSDOTC"
++        assert body["timeframe"] == 1
++        assert body["file_path"] == "EURUSDOTC_1m.csv"
++        assert body["candles"][0]["timeframe"] == "1m"
++        mock_select.assert_awaited_once_with("eurusd_otc")
++        mock_poll.assert_awaited_once()
++
++def test_bootstrap_history_timeout_returns_structured_error(history_app):
++    with patch("backend.services.gateway.routes.history.read_candles", return_value=[]), \
++         patch("backend.services.gateway.routes.history._select_asset_in_ui", new=AsyncMock(return_value={"ok": True})), \
++         patch("backend.services.gateway.routes.history._poll_for_fresh_candles", new=AsyncMock(return_value=[])):
++        client = TestClient(history_app)
++        res = client.post("/api/v1/history/bootstrap-history", json={"asset": "EURUSD", "timeframe": "1m", "duration": 1})
++
++        assert res.status_code == 504
++        body = res.json()
++        assert body["ok"] is False
++        assert body["error_code"] == "capability_timeout"
++        assert "Timed out waiting for fresh history" in body["error_message"]
++
++def test_bootstrap_history_selection_failure_still_succeeds_when_fresh_candles_arrive(history_app):
++    fresh_candles = [
++        {"timestamp": 121.0, "open": 1.2, "high": 1.3, "low": 1.1, "close": 1.25, "volume": 6.0}
++    ]
++    with patch("backend.services.gateway.routes.history.read_candles", return_value=[]), \
++         patch("backend.services.gateway.routes.history._select_asset_in_ui", new=AsyncMock(side_effect=RuntimeError("Failed to open assets panel"))), \
++         patch("backend.services.gateway.routes.history._poll_for_fresh_candles", new=AsyncMock(return_value=fresh_candles)):
++        client = TestClient(history_app)
++        res = client.post("/api/v1/history/bootstrap-history", json={"asset": "AUDNZDOTC", "timeframe": "5m", "duration": 1})
++
++        assert res.status_code == 200
++        body = res.json()
++        assert body["ok"] is True
++        assert body["asset"] == "AUDNZDOTC"
++        assert body["timeframe"] == 5
++        assert body["candles"][0]["timeframe"] == "5m"
++
++def test_bootstrap_history_selection_failure_without_fresh_data_returns_selection_error(history_app):
++    with patch("backend.services.gateway.routes.history.read_candles", return_value=[]), \
++         patch("backend.services.gateway.routes.history._select_asset_in_ui", new=AsyncMock(side_effect=RuntimeError("Failed to open assets panel"))), \
++         patch("backend.services.gateway.routes.history._poll_for_fresh_candles", new=AsyncMock(return_value=[])):
++        client = TestClient(history_app)
++        res = client.post("/api/v1/history/bootstrap-history", json={"asset": "AUDNZDOTC", "timeframe": "5m", "duration": 1})
++
++        assert res.status_code == 500
++        body = res.json()
++        assert body["ok"] is False
++        assert body["error_code"] == "unknown_error"
++        assert "Failed to open assets panel" in body["error_message"]
++
++def test_bootstrap_history_does_not_create_competing_readers(history_app):
++    fresh_candles = [
++        {"timestamp": 120.0, "open": 1.1, "high": 1.2, "low": 1.0, "close": 1.15, "volume": 5.0}
++    ]
++    with patch("backend.services.gateway.routes.history.read_candles", return_value=[]), \
++         patch("backend.services.gateway.routes.history._select_asset_in_ui", new=AsyncMock(return_value={"ok": True})), \
++         patch("backend.services.gateway.routes.history._poll_for_fresh_candles", new=AsyncMock(return_value=fresh_candles)), \
++         patch("capabilities_v2.history_collector.HistoryCollector") as mock_collector, \
++         patch("backend.services.collector.interceptor.WebSocketInterceptor") as mock_interceptor:
++        client = TestClient(history_app)
++        res = client.post("/api/v1/history/bootstrap-history", json={"asset": "EURUSD", "timeframe": "1m", "duration": 1})
++
++        assert res.status_code == 200
++        mock_collector.assert_not_called()
++        mock_interceptor.assert_not_called()
++
++
++def test_history_signature_detects_same_timestamp_ohlc_refresh():
++    from backend.services.gateway.routes.history import _history_signature
++
++    baseline = [
++        {"timestamp": 1700000000, "open": 1.1, "high": 1.2, "low": 1.0, "close": 1.15, "volume": 5.0},
++        {"timestamp": 1700000060, "open": 1.15, "high": 1.25, "low": 1.1, "close": 1.2, "volume": 4.0},
++    ]
++    refreshed_same_window = [
++        {"timestamp": 1700000000, "open": 1.1, "high": 1.2, "low": 1.0, "close": 1.15, "volume": 5.0},
++        {"timestamp": 1700000060, "open": 1.15, "high": 1.27, "low": 1.1, "close": 1.24, "volume": 6.0},
++    ]
++
++    baseline_count, baseline_latest, baseline_hash = _history_signature(baseline)
++    refresh_count, refresh_latest, refresh_hash = _history_signature(refreshed_same_window)
++
++    assert refresh_count == baseline_count
++    assert refresh_latest == baseline_latest
++    assert refresh_hash != baseline_hash
++
++
++@pytest.mark.asyncio
++async def test_poll_for_fresh_candles_detects_same_window_ohlc_refresh():
++    from backend.services.gateway.routes.history import _history_signature, _poll_for_fresh_candles
++
++    baseline = [
++        {"timestamp": 1700000000, "open": 1.1, "high": 1.2, "low": 1.0, "close": 1.15, "volume": 5.0},
++        {"timestamp": 1700000060, "open": 1.15, "high": 1.25, "low": 1.1, "close": 1.2, "volume": 4.0},
++    ]
++    refreshed_same_window = [
++        {"timestamp": 1700000000, "open": 1.1, "high": 1.2, "low": 1.0, "close": 1.15, "volume": 5.0},
++        {"timestamp": 1700000060, "open": 1.15, "high": 1.27, "low": 1.1, "close": 1.24, "volume": 6.0},
++    ]
++
++    with patch("backend.services.gateway.routes.history.read_candles", return_value=refreshed_same_window):
++        candles = await _poll_for_fresh_candles(
++            "EURUSDOTC",
++            "1m",
++            baseline_signature=_history_signature(baseline),
++            timeout_s=0.1,
++            limit=100,
++        )
++
++    assert candles == refreshed_same_window

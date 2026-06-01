@@ -2,6 +2,8 @@ import os
 import json
 import uuid
 import logging
+import time
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import List, Dict, Any, Optional
@@ -90,6 +92,31 @@ def read_candles(asset: str, timeframe_str: str, limit: Optional[int] = None) ->
     except Exception as e:
         raise RuntimeError(f"Failed to read candles for {asset} {timeframe_str}: {e}") from e
 
+
+@contextmanager
+def _candle_file_lock(path: Path, timeout_s: float = 10.0, poll_s: float = 0.05):
+    """Acquire an inter-process sidecar lock for a candle CSV file."""
+    lock_path = path.with_suffix(path.suffix + ".lock")
+    deadline = time.monotonic() + timeout_s
+    fd = None
+
+    while fd is None:
+        try:
+            fd = os.open(str(lock_path), os.O_CREAT | os.O_EXCL | os.O_RDWR)
+        except FileExistsError:
+            if time.monotonic() >= deadline:
+                raise TimeoutError(f"Timed out waiting for candle file lock: {lock_path}")
+            time.sleep(poll_s)
+
+    try:
+        yield
+    finally:
+        os.close(fd)
+        try:
+            os.unlink(lock_path)
+        except FileNotFoundError:
+            pass
+
 def upsert_candles(asset: str, timeframe_str: str, candles: List[Dict[str, Any]], session_id: str, source: str) -> int:
     """
     Upsert candles into the CSV file.
@@ -142,43 +169,38 @@ def upsert_candles(asset: str, timeframe_str: str, candles: List[Dict[str, Any]]
         return 0
         
     new_df = pd.DataFrame(new_rows)
-    
-    if not path.exists():
-        # First time writing
-        new_df = new_df.sort_values(by="timestamp", ascending=True)
-        new_df.to_csv(path, index=False, columns=CANDLE_COLUMNS)
-        return len(new_df)
-    
+
     try:
-        # Read existing
-        existing_df = pd.read_csv(path)
-        
-        # Combine
-        combined_df = pd.concat([existing_df, new_df], ignore_index=True)
-        
-        # Sanitize numeric columns to prevent comparison or typing errors.
-        for col in ["timestamp", "open", "high", "low", "close", "volume"]:
-            if col in combined_df.columns:
-                combined_df[col] = pd.to_numeric(combined_df[col], errors="coerce")
+        with _candle_file_lock(path):
+            if path.exists():
+                existing_df = pd.read_csv(path)
+                combined_df = pd.concat([existing_df, new_df], ignore_index=True)
+            else:
+                combined_df = new_df.copy()
 
-        # Drop invalid critical OHLC rows rather than propagating impossible candles.
-        combined_df = combined_df.dropna(subset=["timestamp", "open", "high", "low", "close"])
-        if "volume" in combined_df.columns:
-            combined_df["volume"] = combined_df["volume"].fillna(0.0)
+            # Sanitize numeric columns to prevent comparison or typing errors.
+            for col in ["timestamp", "open", "high", "low", "close", "volume"]:
+                if col in combined_df.columns:
+                    combined_df[col] = pd.to_numeric(combined_df[col], errors="coerce")
 
-        combined_df["timestamp"] = combined_df["timestamp"].astype(int)
-        
-        # Deduplicate by timestamp, keeping the last (newest) entry
-        combined_df = combined_df.drop_duplicates(subset=["timestamp"], keep="last")
-        
-        # Sort ascending
-        combined_df = combined_df.sort_values(by="timestamp", ascending=True)
-        
-        # Atomic write: write to temp file then rename
-        temp_path = path.with_suffix(".csv.tmp")
-        combined_df.to_csv(temp_path, index=False, columns=CANDLE_COLUMNS)
-        os.replace(temp_path, path)
-        
+            # Drop invalid critical OHLC rows rather than propagating impossible candles.
+            combined_df = combined_df.dropna(subset=["timestamp", "open", "high", "low", "close"])
+            if "volume" in combined_df.columns:
+                combined_df["volume"] = combined_df["volume"].fillna(0.0)
+
+            combined_df["timestamp"] = combined_df["timestamp"].astype(int)
+
+            # Deduplicate by timestamp, keeping the last (newest) entry
+            combined_df = combined_df.drop_duplicates(subset=["timestamp"], keep="last")
+
+            # Sort ascending
+            combined_df = combined_df.sort_values(by="timestamp", ascending=True)
+
+            # Atomic write: write to temp file then rename
+            temp_path = path.with_suffix(".csv.tmp")
+            combined_df.to_csv(temp_path, index=False, columns=CANDLE_COLUMNS)
+            os.replace(temp_path, path)
+
         return len(new_df)
     except Exception as e:
         raise RuntimeError(f"Failed to upsert candles for {asset} {timeframe_str}: {e}") from e
@@ -207,4 +229,3 @@ def delete_candles(asset: str, timeframe_str: Optional[str] = None) -> int:
                 path.unlink()
                 files_deleted += 1
     return files_deleted
-

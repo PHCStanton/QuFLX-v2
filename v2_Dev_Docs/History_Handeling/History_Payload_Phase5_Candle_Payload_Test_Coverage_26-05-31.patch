@@ -1,0 +1,108 @@
+﻿diff --git a/backend/tests/test_candle_payload.py b/backend/tests/test_candle_payload.py
+new file mode 100644
+index 0000000..7c8fd23
+--- /dev/null
++++ b/backend/tests/test_candle_payload.py
+@@ -0,0 +1,102 @@
++import logging
++
++from backend.utils.candle_payload import (
++    aggregate_history_points,
++    detect_timeframe_minutes,
++    parse_payload_candles,
++)
++
++
++def test_parse_payload_candles_normalizes_dict_and_list_shapes():
++    candles = parse_payload_candles(
++        [
++            {
++                "timestamp": 1_700_000_000,
++                "open": "1.10",
++                "high": "1.30",
++                "low": "1.00",
++                "close": "1.20",
++                "volume": "4",
++            },
++            [1_700_000_060, "1.20", "1.25", "1.40", "1.10", "5"],
++        ]
++    )
++
++    assert candles == [
++        {
++            "timestamp": 1_700_000_000.0,
++            "open": 1.10,
++            "high": 1.30,
++            "low": 1.00,
++            "close": 1.20,
++            "volume": 4.0,
++        },
++        {
++            "timestamp": 1_700_000_060.0,
++            "open": 1.20,
++            "high": 1.40,
++            "low": 1.10,
++            "close": 1.25,
++            "volume": 5.0,
++        },
++    ]
++
++
++def test_parse_payload_candles_rejects_bad_rows_loudly(caplog):
++    caplog.set_level(logging.WARNING, logger="backend.utils.candle_payload")
++
++    candles = parse_payload_candles(
++        [
++            {"timestamp": 0, "open": 1, "high": 1, "low": 1, "close": 1},
++            {"timestamp": 1_700_000_000, "open": 1, "high": 1, "low": 1, "close": "bad"},
++            [1_700_000_060, 1, 1.1, 1.2, 0.9],
++        ]
++    )
++
++    assert len(candles) == 1
++    assert candles[0]["timestamp"] == 1_700_000_060.0
++    assert "Rejected candle row" in caplog.text
++
++
++def test_aggregate_history_points_buckets_prices_into_ohlcv():
++    candles = aggregate_history_points(
++        [
++            [1_700_000_001, "1.10"],
++            [1_700_000_020, "1.30"],
++            [1_700_000_059, "1.05"],
++            [1_700_000_061, "1.20"],
++            [0, "9.99"],
++            [1_700_000_070, "bad"],
++        ],
++        timeframe_min=1,
++    )
++
++    assert candles == [
++        {
++            "timestamp": 1_699_999_980.0,
++            "open": 1.10,
++            "high": 1.30,
++            "low": 1.10,
++            "close": 1.30,
++            "volume": 2.0,
++        },
++        {
++            "timestamp": 1_700_000_040.0,
++            "open": 1.05,
++            "high": 1.20,
++            "low": 1.05,
++            "close": 1.20,
++            "volume": 2.0,
++        },
++    ]
++
++
++def test_detect_timeframe_minutes_uses_dominant_sorted_delta():
++    candles = [
++        {"timestamp": 1_700_000_300},
++        {"timestamp": 1_700_000_000},
++        {"timestamp": 1_700_000_600},
++        {"timestamp": 1_700_000_900},
++    ]
++
++    assert detect_timeframe_minutes(candles) == 5

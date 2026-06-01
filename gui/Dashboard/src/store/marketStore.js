@@ -639,14 +639,12 @@ const createMarketSlice = (set, get) => ({
       // Step 1: Quick check for existing CSV file
       console.log(`[LoadHistory] Checking for existing history: ${historyKey}`);
       const checkRes = await fetch(
-        `${getApiBaseUrl()}/api/v1/history/${encodeURIComponent(assetKey)}?timeframe=${timeframeMin}&num_candles=${numCandles}&limit=${numCandles}`
+        `${getApiBaseUrl()}/api/v1/history/${encodeURIComponent(assetKey)}?timeframe=${timeframeMin}&num_candles=${numCandles}`
       );
 
       if (checkRes.ok) {
         const hist = await checkRes.json();
-        const candles = Array.isArray(hist.candles)
-          ? hist.candles
-          : (Array.isArray(hist.data) ? hist.data : []);
+        const candles = Array.isArray(hist.candles) ? hist.candles : [];
 
         if (candles.length > 0) {
           console.log(`[LoadHistory] ✓ Found existing history: ${candles.length} candles for ${historyKey}`);

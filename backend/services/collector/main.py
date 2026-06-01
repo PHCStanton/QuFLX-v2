@@ -11,6 +11,11 @@ from backend.services.collector.interceptor import WebSocketInterceptor
 from backend.infrastructure.redis_client import RedisPublisher
 from backend.utils.data_store import upsert_candles
 from backend.utils.asset_utils import normalize_asset
+from backend.utils.candle_payload import (
+    aggregate_history_points,
+    detect_timeframe_minutes,
+    parse_payload_candles,
+)
 
 # Configure logging
 logging.basicConfig(
@@ -18,33 +23,6 @@ logging.basicConfig(
     format='%(asctime)s - %(name)s - %(levelname)s - %(message)s'
 )
 logger = logging.getLogger("CollectorService")
-
-def detect_timeframe_minutes(candles: list) -> int:
-    if len(candles) < 2:
-        return 1
-
-    diffs_s = []
-    # Sort by timestamp ascending
-    sorted_candles = sorted(candles, key=lambda c: c.get("timestamp", 0))
-    for i in range(1, min(len(sorted_candles), 200)):
-        ts_curr = sorted_candles[i].get("timestamp")
-        ts_prev = sorted_candles[i - 1].get("timestamp")
-        if ts_curr is not None and ts_prev is not None:
-            try:
-                diff = float(ts_curr) - float(ts_prev)
-                if diff > 0:
-                    diffs_s.append(int(round(diff)))
-            except (ValueError, TypeError):
-                continue
-
-    if not diffs_s:
-        return 1
-
-    # Round each difference to the nearest minute (minimum 60s)
-    rounded = [max(60, int(round(d / 60.0)) * 60) for d in diffs_s]
-    from collections import Counter
-    seconds = Counter(rounded).most_common(1)[0][0]
-    return max(1, int(seconds // 60))
 
 class CollectorService:
     def __init__(self):
@@ -186,74 +164,11 @@ class CollectorService:
             candles_out = []
             raw_candles = ev.get("candles")
             if isinstance(raw_candles, list) and raw_candles:
-                for c in raw_candles:
-                    try:
-                        if isinstance(c, dict):
-                            ts = float(c.get("timestamp"))
-                            o = float(c.get("open"))
-                            h = float(c.get("high"))
-                            l = float(c.get("low"))
-                            cl = float(c.get("close"))
-                            v = float(c.get("volume", 0.0))
-                        elif isinstance(c, (list, tuple)) and len(c) >= 5:
-                            # Unified format: [timestamp, open, close, high, low, ...]
-                            ts = float(c[0])
-                            o = float(c[1])
-                            cl = float(c[2])
-                            h = float(c[3])
-                            l = float(c[4])
-                            v = float(c[5]) if len(c) >= 6 else 0.0
-                        else:
-                            continue
-                    except Exception:
-                        continue
-                        
-                    if ts < 1000000000:
-                        continue
-
-                    candles_out.append({
-                        "timestamp": ts,
-                        "open": o,
-                        "high": h,
-                        "low": l,
-                        "close": cl,
-                        "volume": v,
-                    })
+                candles_out = parse_payload_candles(raw_candles)
                 if candles_out:
                     timeframe_min = detect_timeframe_minutes(candles_out)
             elif "history" in ev and isinstance(ev["history"], list) and ev["history"]:
-                points = ev["history"]
-                bucket_s = timeframe_min * 60
-                buckets = {}
-                for item in points:
-                    if not isinstance(item, (list, tuple)) or len(item) < 2:
-                        continue
-                    try:
-                        ts = float(item[0])
-                        price = float(item[1])
-                    except Exception:
-                        continue
-
-                    if ts < 1000000000:
-                        continue
-
-                    bucket_start = int(ts // bucket_s) * bucket_s
-                    c = buckets.get(bucket_start)
-                    if c is None:
-                        buckets[bucket_start] = {
-                            "timestamp": float(bucket_start),
-                            "open": price,
-                            "high": price,
-                            "low": price,
-                            "close": price,
-                            "volume": 1.0,
-                        }
-                        continue
-                    c["high"] = max(c["high"], price)
-                    c["low"] = min(c["low"], price)
-                    c["close"] = price
-                    c["volume"] += 1.0
-                candles_out = list(buckets.values())
+                candles_out = aggregate_history_points(ev["history"], timeframe_min)
             if not candles_out:
                 continue
             try:

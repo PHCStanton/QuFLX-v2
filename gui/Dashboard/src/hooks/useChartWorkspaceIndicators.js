@@ -144,6 +144,7 @@ const useChartWorkspaceIndicators = ({
         timeframe: selectedTimeframe,
         indicators: indicatorRequest.indicators,
         params: indicatorRequest.params,
+        currentCandle: candle,
       });
     },
     [

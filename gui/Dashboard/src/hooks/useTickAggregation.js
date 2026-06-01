@@ -28,6 +28,8 @@ const useTickAggregation = ({
   const [isLoading, setIsLoading] = useState(false);
   const currentCandleRef = useRef(null);
   const currentVolumeRef = useRef(0); // Track volume accumulation
+  const lastProcessedTickRef = useRef(null);
+  const lastTickTimeByBucketRef = useRef(new Map());
   const safeHistoryLoadTimeoutMs = Number.isFinite(Number(historyLoadTimeoutMs))
     ? Math.max(15000, Number(historyLoadTimeoutMs))
     : 15000;
@@ -49,6 +51,8 @@ const useTickAggregation = ({
 
       currentCandleRef.current = null;
       currentVolumeRef.current = 0;
+      lastProcessedTickRef.current = null;
+      lastTickTimeByBucketRef.current.clear();
 
       if (hasCachedData) {
         // Phase 1 fix: cache exists — do NOT set loading, the history effect will
@@ -130,6 +134,9 @@ const useTickAggregation = ({
         const time = normalizeEpochSeconds(latestData.timestamp);
         if (time == null || !Number.isFinite(price)) return;
 
+        const tickIdentity = `${selectedAssetKey}|${time}|${price}`;
+        if (lastProcessedTickRef.current === tickIdentity) return;
+
         const timeframeMap = {
           ticks: 0, '15s': 15, '1m': 60, '5m': 300, '15m': 900, '30m': 1800, '1h': 3600, '4h': 14400,
         };
@@ -137,6 +144,12 @@ const useTickAggregation = ({
         const interval = rawInterval && rawInterval > 0 ? rawInterval : 60;
 
         const candleTime = Math.floor(time / interval) * interval;
+        const bucketIdentity = `${selectedAssetKey}|${selectedTimeframe}|${candleTime}`;
+        const lastBucketTickTime = lastTickTimeByBucketRef.current.get(bucketIdentity);
+        if (typeof lastBucketTickTime === 'number' && time < lastBucketTickTime) return;
+
+        lastProcessedTickRef.current = tickIdentity;
+        lastTickTimeByBucketRef.current.set(bucketIdentity, time);
 
         let candle = currentCandleRef.current;
 
@@ -145,7 +158,13 @@ const useTickAggregation = ({
 
         // NEW CANDLE
         if (!candle || candle.time !== candleTime) {
-          if (candle && onNewCandle) onNewCandle(candle);
+          if (candle && onNewCandle) {
+            Promise.resolve(onNewCandle({ ...candle })).catch((err) => {
+              const message = err instanceof Error ? err.message : String(err);
+              console.error('Failed to persist/recalculate closed candle:', err);
+              if (onError) onError(`Failed to save closed candle: ${message}`);
+            });
+          }
 
           candle = { time: candleTime, open: price, high: price, low: price, close: price };
           currentVolumeRef.current = 1; // Reset volume count

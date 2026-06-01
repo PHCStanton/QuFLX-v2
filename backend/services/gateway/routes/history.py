@@ -8,7 +8,7 @@ import pandas as pd
 import subprocess
 from typing import Dict, Any, List, Optional, Tuple
 from datetime import datetime, timezone
-from fastapi import APIRouter, HTTPException, Body
+from fastapi import APIRouter, HTTPException, Body, Response
 from fastapi.responses import JSONResponse
 from .common import parse_script_json
 from backend.utils.history_utils import get_recent_history_file, append_candle_to_history
@@ -222,7 +222,13 @@ def _decorate_history_rows(candles: List[Dict[str, Any]], timeframe_str: str) ->
     return candles
 
 @router.get("/{asset}")
-async def get_history(asset: str, timeframe: int = 1, num_candles: int = 100, limit: Optional[int] = None):
+async def get_history(
+    asset: str,
+    response: Response,
+    timeframe: int = 1,
+    num_candles: int = 100,
+    limit: Optional[int] = None,
+):
     """
     Fetch historical candle data for a specific asset and timeframe from local CSV.
     """
@@ -235,6 +241,10 @@ async def get_history(asset: str, timeframe: int = 1, num_candles: int = 100, li
     logger.info(f"HISTORY: Fetching history for asset={asset}, timeframe={timeframe_min}")
     
     target_limit = limit if limit is not None else num_candles
+    response.headers["X-QFLX-Deprecated-Response-Fields"] = "data,file"
+    if limit is not None:
+        response.headers["X-QFLX-Deprecated-Query-Params"] = "limit; use num_candles"
+        logger.warning("HISTORY: deprecated limit query parameter used for asset=%s", asset)
 
     try:
         candles = read_candles(asset, target_tf_str, limit=target_limit)
@@ -419,33 +429,10 @@ async def append_candle(payload: Dict[str, Any] = Body(...)):
     if not asset or not candle:
         raise HTTPException(status_code=400, detail="asset and candle required")
 
-    # Handle timeframe string if needed
-    timeframe_min = 1
-    if isinstance(timeframe, str):
-        tf = timeframe.strip().lower()
-        if tf == "ticks":
-            raise HTTPException(status_code=400, detail="append-candle does not support 'ticks' timeframe")
-        if tf.endswith("m"):
-            try:
-                timeframe_min = max(1, int(tf[:-1]))
-            except Exception:
-                timeframe_min = 1
-        elif tf.endswith("h"):
-            try:
-                timeframe_min = max(1, int(tf[:-1]) * 60)
-            except Exception:
-                timeframe_min = 1
-        elif tf.endswith("s"):
-            raise HTTPException(status_code=400, detail=f"append-candle does not support seconds timeframe: {timeframe}")
-        elif tf.isdigit():
-            timeframe_min = max(1, int(tf))
-    else:
-        timeframe_min = int(timeframe)
-
+    timeframe_min = _parse_timeframe_minutes(timeframe, route_name="append_candle")
     norm_asset = normalize_asset(asset)
     tf_str = f"{timeframe_min}m"
     
-    # Try new data store first
     try:
         written = upsert_candles(
             asset=norm_asset,
@@ -454,18 +441,20 @@ async def append_candle(payload: Dict[str, Any] = Body(...)):
             session_id="stream_append",
             source="tick_aggregation"
         )
-        if written > 0:
-            return {"status": "success", "asset": asset, "timeframe": timeframe_min, "store": "new"}
+        if written <= 0:
+            raise HTTPException(
+                status_code=500,
+                detail="Failed to persist candle: zero candles written"
+            )
+        return {"status": "success", "asset": asset, "timeframe": timeframe_min, "store": "new"}
+    except HTTPException:
+        raise
     except Exception as e:
-        logger.error(f"Error appending candle via new data store: {e}")
-
-    # Fallback to legacy
-    success = append_candle_to_history(asset, timeframe_min, candle)
-    
-    if not success:
-        raise HTTPException(status_code=404, detail=f"No recent history file found for {asset} @ {timeframe_min}m to append to.")
-
-    return {"status": "success", "asset": asset, "timeframe": timeframe_min, "store": "legacy"}
+        logger.error(f"Error appending candle via data store: {e}", exc_info=True)
+        raise HTTPException(
+            status_code=500,
+            detail=f"Failed to persist candle: {e}"
+        )
 
 
 @router.delete("/{asset}")
@@ -516,7 +505,6 @@ async def collect_history(payload: Dict[str, Any] = Body(default_factory=dict)):
 
         # Background process - we use Popen since it's a long-running collection
         # and we return the PID.
-        log_f = open(log_path, "w", encoding="utf-8")
         env = dict(os.environ)
         env["PYTHONIOENCODING"] = "utf-8"
         env["PYTHONUTF8"] = "1"
@@ -524,19 +512,20 @@ async def collect_history(payload: Dict[str, Any] = Body(default_factory=dict)):
         # Note: Popen is still used here because it's meant to be a detached background task
         # and we don't 'await' it to finish.
         import subprocess
-        proc = subprocess.Popen(
-            [
-                sys.executable,
-                runner_path,
-                "collect_history",
-                "--verbose",
-                "--inputs",
-                json.dumps({"duration": duration, "timeframe": timeframe}),
-            ],
-            stdout=log_f,
-            stderr=subprocess.STDOUT,
-            env=env,
-        )
+        with open(log_path, "w", encoding="utf-8") as log_f:
+            proc = subprocess.Popen(
+                [
+                    sys.executable,
+                    runner_path,
+                    "collect_history",
+                    "--verbose",
+                    "--inputs",
+                    json.dumps({"duration": duration, "timeframe": timeframe}),
+                ],
+                stdout=log_f,
+                stderr=subprocess.STDOUT,
+                env=env,
+            )
 
         return {
             "status": "started", 

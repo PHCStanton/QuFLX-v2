@@ -4,7 +4,6 @@ import csv
 import logging
 import re
 import time
-from collections import Counter
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -21,6 +20,11 @@ except ImportError:
     from capabilities_v2.base import Capability, Ctx, CapResult
 
 from backend.utils.asset_utils import normalize_asset
+from backend.utils.candle_payload import (
+    aggregate_history_points,
+    detect_timeframe_minutes,
+    parse_payload_candles,
+)
 from backend.utils.data_store import upsert_candles, generate_session_id, log_session
 
 logger = logging.getLogger(__name__)
@@ -467,128 +471,34 @@ class HistoryCollector(Capability):
             candles = self._parse_candles(ctx, raw_list)
 
         elif 'history' in data and data['history']:
-            points = data['history']
-            bucket_s = timeframe_min * 60
-            buckets: Dict[int, Candle] = {}
-            
-            for item in points:
-                if len(item) < 2: continue
-                ts = float(item[0])
-                price = float(item[1])
-                
-                if ts < 1000000000:
-                    continue
-
-                bucket_start = int(ts // bucket_s) * bucket_s
-                
-                if bucket_start not in buckets:
-                    buckets[bucket_start] = Candle(bucket_start, price, price, price, price, 1.0)
-                else:
-                    c = buckets[bucket_start]
-                    c.high = max(c.high, price)
-                    c.low = min(c.low, price)
-                    c.close = price
-            
-            candles = list(buckets.values())
+            candles = self._to_candles(aggregate_history_points(data['history'], timeframe_min))
 
         return candles
 
     def _aggregate_ticks_to_candles(self, ticks: List[Any], timeframe_min: int) -> List[Candle]:
-        bucket_s = max(1, int(timeframe_min)) * 60
-        buckets: Dict[int, Candle] = {}
+        points = []
         for t in ticks:
-            ts = float(getattr(t, "timestamp"))
-            price = float(getattr(t, "price"))
-            bucket_start = int(ts // bucket_s) * bucket_s
-            c = buckets.get(bucket_start)
-            if c is None:
-                buckets[bucket_start] = Candle(
-                    timestamp=float(bucket_start),
-                    open=price,
-                    high=price,
-                    low=price,
-                    close=price,
-                    volume=1.0,
-                )
-                continue
-            c.high = max(c.high, price)
-            c.low = min(c.low, price)
-            c.close = price
-            c.volume += 1.0
-        return list(buckets.values())
+            points.append([getattr(t, "timestamp", None), getattr(t, "price", None)])
+        return self._to_candles(aggregate_history_points(points, timeframe_min))
 
     def _parse_candles(self, ctx: Ctx, raw_candles: Any) -> List[Candle]:
-        candles: List[Candle] = []
-        for c in raw_candles:
-            try:
-                if isinstance(c, dict):
-                    ts = float(c.get("timestamp"))
-                    if ts < 1000000000:
-                        continue
-                    candles.append(
-                        Candle(
-                            timestamp=ts,
-                            open=float(c.get("open")),
-                            high=float(c.get("high")),
-                            low=float(c.get("low")),
-                            close=float(c.get("close")),
-                            volume=float(c.get("volume", 0.0)),
-                        )
-                    )
-                    continue
+        return self._to_candles(parse_payload_candles(raw_candles))
 
-                if isinstance(c, (list, tuple)):
-                    ts = float(c[0])
-                    if ts < 1000000000:
-                        continue
-                    if len(c) == 5:
-                        # Format [ts, open, close, high, low]
-                        candles.append(
-                            Candle(
-                                timestamp=ts,
-                                open=float(c[1]),
-                                high=float(c[3]),
-                                low=float(c[4]),
-                                close=float(c[2]),
-                                volume=0.0,
-                            )
-                        )
-                        continue
-                    if len(c) >= 6:
-                        # Format [ts, open, close, high, low, volume]
-                        candles.append(
-                            Candle(
-                                timestamp=ts,
-                                open=float(c[1]),
-                                high=float(c[3]),
-                                close=float(c[2]),
-                                low=float(c[4]),
-                                volume=float(c[5]),
-                            )
-                        )
-                        continue
-            except Exception:
-                logger.debug(f"Failed to parse candle: {c}")
-                continue
-
-        return candles
+    def _to_candles(self, candle_dicts: List[Dict[str, Any]]) -> List[Candle]:
+        return [
+            Candle(
+                timestamp=float(c["timestamp"]),
+                open=float(c["open"]),
+                high=float(c["high"]),
+                low=float(c["low"]),
+                close=float(c["close"]),
+                volume=float(c.get("volume", 0.0)),
+            )
+            for c in candle_dicts
+        ]
 
     def _detect_timeframe_minutes(self, candles: List[Candle]) -> int:
-        if len(candles) < 2:
-            return 1
-
-        diffs_s: List[int] = []
-        for i in range(1, min(len(candles), 200)):
-            diff = candles[i].timestamp - candles[i - 1].timestamp
-            if diff > 0:
-                diffs_s.append(int(round(diff)))
-
-        if not diffs_s:
-            return 1
-
-        rounded = [max(60, int(round(d / 60.0)) * 60) for d in diffs_s]
-        seconds = Counter(rounded).most_common(1)[0][0]
-        return max(1, int(seconds // 60))
+        return detect_timeframe_minutes([{"timestamp": c.timestamp} for c in candles])
 
     def _project_root(self) -> Path:
         return Path(__file__).resolve().parents[1]

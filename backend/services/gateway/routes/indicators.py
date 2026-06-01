@@ -4,20 +4,17 @@ OPT-1: In-process indicator calculation (no subprocess).
 Replaces the previous asyncio.create_subprocess_exec() architecture with:
   1. Direct import of TechnicalIndicatorsPipeline + IndicatorCalculator
   2. CPU-bound work offloaded to asyncio.to_thread() (non-blocking gateway event loop)
-  3. Per-asset DataFrame cache keyed by (asset, csv_path) — invalidated when the
-     CSV file changes (new history bootstrap or candle append creates a new file).
+  3. Centralized DataFrame caching in backend.utils.indicator_utils so this route
+     remains a thin payload validation, calculation, and response adapter.
 
-Expected improvement: ~500ms → ~50ms per request (10x speedup, no disk I/O per tick).
+Expected improvement: ~500ms → ~50ms per cached request without duplicate route cache state.
 """
 
 import asyncio
-import hashlib
-import json
 import logging
 import pandas as pd
 import numpy as np
 from typing import Dict, Any, Optional, Tuple
-from pathlib import Path
 from fastapi import APIRouter, HTTPException, Body
 
 from backend.utils.data_store import get_candle_path
@@ -26,47 +23,6 @@ from backend.utils.indicator_utils import calculate_indicators_for_asset
 
 router = APIRouter()
 logger = logging.getLogger("gateway.indicators")
-
-# ── In-memory DataFrame cache ────────────────────────────────────────────────
-# Key: asset (str)  →  Value: (cache_key, params_hash, result_df)
-# Invalidated when cache_key (csv_path + mtime) OR pipeline_params change.
-# Fix 1: params_hash ensures parameter changes (e.g. EMA 16→20) always trigger
-# a fresh calculation instead of returning stale cached results.
-_df_cache: Dict[str, Tuple[str, str, pd.DataFrame]] = {}
-
-
-def _params_hash(pipeline_params: Dict[str, Any]) -> str:
-    """Deterministic MD5 hash of pipeline params dict (sorted keys)."""
-    return hashlib.md5(
-        json.dumps(pipeline_params, sort_keys=True).encode()
-    ).hexdigest()
-
-
-def _get_cache_key(csv_path: Path) -> str:
-    """Generate a cache key based on file path and modification time."""
-    try:
-        mtime = csv_path.stat().st_mtime
-        return f"{csv_path}:{mtime}"
-    except FileNotFoundError:
-        return f"{csv_path}:0"
-
-
-def _get_cached_df(asset: str, csv_path: Path, params_hash: str) -> Optional[pd.DataFrame]:
-    """Return cached result_df if BOTH cache_key AND params_hash match, else None."""
-    cached = _df_cache.get(asset)
-    cache_key = _get_cache_key(csv_path)
-    if cached and cached[0] == cache_key and cached[1] == params_hash:
-        return cached[2]
-    return None
-
-
-def _set_cached_df(asset: str, csv_path: Path, params_hash: str, df: pd.DataFrame) -> None:
-    _df_cache[asset] = (_get_cache_key(csv_path), params_hash, df)
-
-
-def _invalidate_cache(asset: str) -> None:
-    """Explicitly evict an asset from the cache (e.g. after new history write)."""
-    _df_cache.pop(asset, None)
 
 
 # ── Series extraction helpers (vectorized — OPT-2 already applied here) ─────
@@ -284,36 +240,16 @@ async def calculate_indicators(payload: Dict[str, Any] = Body(...)):
     # ── Map frontend params → pipeline params ─────────────────────────────────
     pipeline_params = _map_params(params or {})
 
-    # ── Fix 1: Compute params hash for cache key ──────────────────────────────
-    # Cache is now keyed by (csv_path, params_hash) so any parameter change
-    # (e.g. EMA period 16→20) causes a cache miss and triggers fresh calculation.
-    p_hash = _params_hash(pipeline_params)
-
-    # ── Check cache (skip recalculation if CSV + params haven't changed) ──────
-    # When current_candle is provided, we must recalculate (live bar update).
-    # When csv_path changed (new bootstrap), cache miss forces fresh calculation.
-    # When params changed, cache miss forces fresh calculation (Fix 1).
-    cached_df = None if current_candle else _get_cached_df(asset, csv_path, p_hash)
-
     try:
-        if cached_df is not None:
-            # Cache hit — just re-extract series (no disk I/O, no pipeline run)
-            logger.debug(f"Cache hit for {asset} @ {timeframe_min}m — skipping recalculation")
-            series = _build_series(cached_df)
-            row_count = len(cached_df)
-        else:
-            # Cache miss — run full calculation in thread pool (non-blocking)
-            logger.debug(f"Cache miss for {asset} @ {timeframe_min}m — running pipeline")
-            result_df, series, row_count = await asyncio.to_thread(
-                _calculate_in_thread,
-                asset,
-                pipeline_params,
-                current_candle,
-                timeframe_min,  # Fix 2: pass actual timeframe to pipeline
-            )
-            # Only cache when no live candle override (stable data)
-            if not current_candle:
-                _set_cached_df(asset, csv_path, p_hash, result_df)
+        # Run calculation in thread pool (non-blocking). Indicator DataFrame
+        # caching is owned by backend.utils.indicator_utils.calculate_indicators_for_asset().
+        result_df, series, row_count = await asyncio.to_thread(
+            _calculate_in_thread,
+            asset,
+            pipeline_params,
+            current_candle,
+            timeframe_min,  # Fix 2: pass actual timeframe to pipeline
+        )
 
         return {
             "ok": True,
