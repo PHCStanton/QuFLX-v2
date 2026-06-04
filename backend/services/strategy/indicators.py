@@ -148,6 +148,67 @@ class TechnicalIndicatorsPipeline:
         
         if 'indicator_params' in self.config:
             self.params.update(self.config['indicator_params'])
+
+    def _resolve_calculation_families(self, requested_indicators: Optional[List[str]] = None) -> set:
+        """Return calculation families needed for the requested frontend series keys."""
+        all_families = {'trend', 'momentum', 'volatility', 'custom', 'ema_cross', 'support_resistance'}
+        if not requested_indicators:
+            return all_families
+
+        if isinstance(requested_indicators, str):
+            requested_values = [requested_indicators]
+        else:
+            try:
+                requested_values = list(requested_indicators)
+            except TypeError:
+                return all_families
+
+        families_by_key = {
+            'sma_20': {'trend'}, 'ema': {'trend'}, 'ema_16': {'trend'}, 'ema_89': {'trend'},
+            'wma_20': {'trend'}, 'macd': {'trend'}, 'macd_histogram': {'trend'},
+            'macd_signal': {'trend'}, 'bollinger_bands': {'trend'}, 'bb_upper': {'trend'},
+            'bb_middle': {'trend'}, 'bb_lower': {'trend'}, 'bb_width': {'trend'},
+            'bb_percent': {'trend'},
+            'rsi': {'momentum'}, 'rsi_14': {'momentum'}, 'rsi_21': {'momentum'},
+            'stoch': {'momentum'}, 'stoch_k': {'momentum'}, 'stoch_d': {'momentum'},
+            'williams_r': {'momentum'}, 'roc': {'momentum'}, 'roc_10': {'momentum'},
+            'stc': {'momentum'}, 'schaff_tc': {'momentum'}, 'demarker': {'momentum'},
+            'cci': {'momentum'}, 'adx': {'volatility', 'momentum'}, 'plus_di': {'volatility', 'momentum'},
+            'minus_di': {'volatility', 'momentum'},
+            'atr': {'volatility'}, 'atr_14': {'volatility'}, 'atr_21': {'volatility'},
+            'supertrend': {'volatility', 'custom'}, 'supertrend_direction': {'volatility', 'custom'},
+            'ema_cross': {'ema_cross'}, 'ema_21': {'ema_cross'}, 'ema_50': {'ema_cross'},
+            'ema_100': {'ema_cross'},
+            'support_resistance': {'volatility', 'support_resistance'},
+            'support_level': {'volatility', 'support_resistance'},
+            'resistance_level': {'volatility', 'support_resistance'},
+            'resistance_zone_upper': {'volatility', 'support_resistance'},
+            'resistance_zone_lower': {'volatility', 'support_resistance'},
+            'support_zone_upper': {'volatility', 'support_resistance'},
+            'support_zone_lower': {'volatility', 'support_resistance'},
+            'dist_to_resistance': {'volatility', 'support_resistance'},
+            'dist_to_support': {'volatility', 'support_resistance'},
+            'resistance_freshness': {'volatility', 'support_resistance'},
+            'support_freshness': {'volatility', 'support_resistance'},
+            'resistance_touch_count': {'volatility', 'support_resistance'},
+            'support_touch_count': {'volatility', 'support_resistance'},
+            'sr_flip': {'volatility', 'support_resistance'},
+            'sr_flip_price': {'volatility', 'support_resistance'},
+        }
+
+        families = set()
+        for indicator in requested_values:
+            if not isinstance(indicator, str):
+                continue
+            key = indicator.strip()
+            if not key:
+                continue
+            requested_families = families_by_key.get(key)
+            if requested_families is None:
+                return all_families
+            families.update(requested_families)
+
+        return families or all_families
     
     def resample_to_grid(self, df: pd.DataFrame, timeframe: str = '1min') -> pd.DataFrame:
         """
@@ -200,7 +261,12 @@ class TechnicalIndicatorsPipeline:
             self.logger.error(f"Resampling failed: {e}")
             return df
     
-    def calculate_indicators(self, df: pd.DataFrame, timeframe_min: int = 1) -> pd.DataFrame:
+    def calculate_indicators(
+        self,
+        df: pd.DataFrame,
+        timeframe_min: int = 1,
+        requested_indicators: Optional[List[str]] = None,
+    ) -> pd.DataFrame:
         """
         Calculate all technical indicators for the given DataFrame.
 
@@ -210,6 +276,8 @@ class TechnicalIndicatorsPipeline:
                 the correct resampling grid so indicators are computed on the right
                 time scale (e.g. 5min for 5m data, not the hardcoded 1min).
                 Fix 2: previously hardcoded to '1min', now uses the actual timeframe.
+            requested_indicators: Optional frontend series keys. When provided,
+                only the required indicator families are calculated.
         """
         try:
             if len(df) < 50:  # Minimal data check
@@ -230,13 +298,20 @@ class TechnicalIndicatorsPipeline:
             df = self.resample_to_grid(df, timeframe=pandas_alias)
             
             result_df = df.copy()
-            
-            result_df = self._calculate_trend_indicators(result_df)
-            result_df = self._calculate_momentum_indicators(result_df)
-            result_df = self._calculate_volatility_indicators(result_df)
-            result_df = self._calculate_custom_indicators(result_df)
-            result_df = self._calculate_ema_crossover(result_df)
-            result_df = self._calculate_support_resistance(result_df)
+            calculation_families = self._resolve_calculation_families(requested_indicators)
+
+            if 'trend' in calculation_families:
+                result_df = self._calculate_trend_indicators(result_df)
+            if 'volatility' in calculation_families:
+                result_df = self._calculate_volatility_indicators(result_df)
+            if 'momentum' in calculation_families:
+                result_df = self._calculate_momentum_indicators(result_df)
+            if 'custom' in calculation_families:
+                result_df = self._calculate_custom_indicators(result_df)
+            if 'ema_cross' in calculation_families:
+                result_df = self._calculate_ema_crossover(result_df)
+            if 'support_resistance' in calculation_families:
+                result_df = self._calculate_support_resistance(result_df)
             
             return result_df
             

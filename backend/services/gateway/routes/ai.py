@@ -38,7 +38,7 @@ class AiAskRequest(BaseModel):
         if v is None or v == "":
             return None
         s = str(v).strip().lower()
-        if s not in {"grok-4", "grok-4-fast", "gemma-local"}:
+        if s not in {"grok-4", "grok-4-fast"}:
             raise ValueError(f"unknown model: {v}")
         return s
 
@@ -223,7 +223,7 @@ async def list_providers(request: Request):
                 "capabilities": {
                     "vision": s.supports_vision,
                     "voice_server": s.supports_voice_server,
-                    "is_local": s.is_local,
+                    "is_local": False,
                     "max_ctx_kb": s.max_ctx_kb,
                 },
             }

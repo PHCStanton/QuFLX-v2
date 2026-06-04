@@ -6,6 +6,7 @@ import re
 from typing import Any, AsyncIterator, Dict, Optional
 
 import httpx
+from tenacity import AsyncRetrying, stop_after_attempt, wait_exponential, retry_if_exception_type
 
 from .providers import ProviderSpec
 
@@ -49,16 +50,11 @@ class AIService:
             self.timeout_seconds_fast = 30.0
 
         try:
-            self.timeout_seconds_local = float(os.getenv("AI_TIMEOUT_SECONDS_LOCAL", "120"))
-        except Exception:
-            self.timeout_seconds_local = 120.0
-
-        try:
             self.timeout_seconds_slow = float(os.getenv("AI_TIMEOUT_SECONDS_SLOW", str(default_timeout_seconds)))
         except Exception:
             self.timeout_seconds_slow = default_timeout_seconds
         
-        self._enabled = bool(self.api_key) or spec.is_local
+        self._enabled = bool(self.api_key)
         self._client: Optional[httpx.AsyncClient] = None
         
         if self._enabled:
@@ -84,25 +80,13 @@ class AIService:
         if not self._enabled or not self._client:
             return False
         base_url = self.spec.base_url.rstrip("/")
-        probe_urls = [f"{base_url}/models"]
-        if self.spec.is_local:
-            probe_urls.append(f"{base_url}/health")
-            if base_url.endswith("/v1"):
-                probe_urls.append(base_url[:-3])
-            else:
-                probe_urls.append(base_url)
-
-        for url in probe_urls:
-            try:
-                response = await self._client.get(url, timeout=2.0)
-                if self.spec.is_local:
-                    if response.status_code < 500:
-                        return True
-                elif response.status_code == 200:
-                    return True
-            except (httpx.TimeoutException, httpx.RequestError):
-                continue
-
+        url = f"{base_url}/models"
+        try:
+            response = await self._client.get(url, timeout=2.0)
+            if response.status_code == 200:
+                return True
+        except (httpx.TimeoutException, httpx.RequestError):
+            pass
         return False
 
     async def close(self) -> None:
@@ -112,11 +96,7 @@ class AIService:
             logger.info("AIService HTTP client closed for provider: %s", self.spec.key)
 
     async def _post_with_retry(self, url: str, **kwargs):
-        """Internal helper to execute POST with exponential backoff on timeouts.
-
-        For local providers (is_local=True), only 1 attempt is made to fail fast
-        instead of waiting ~90s for 3 retries on a dead server.
-        """
+        """Internal helper to execute POST with tenacity retry on timeouts and request errors."""
         if not self._client:
             raise AIServiceError(
                 code='client_not_initialized',
@@ -125,17 +105,25 @@ class AIService:
                 retryable=False
             )
 
-        max_attempts = 1 if self.spec.is_local else 3
-        wait_seconds = 1.0
-
-        for attempt in range(1, max_attempts + 1):
-            try:
-                return await self._client.post(url, **kwargs)
-            except httpx.TimeoutException:
-                if attempt >= max_attempts:
-                    raise
-                await asyncio.sleep(wait_seconds)
-                wait_seconds = min(wait_seconds * 2, 10.0)
+        async for attempt in AsyncRetrying(
+            stop=stop_after_attempt(3),
+            wait=wait_exponential(multiplier=1, min=1, max=10),
+            retry=retry_if_exception_type((httpx.TimeoutException, httpx.RequestError)),
+            reraise=True,
+        ):
+            with attempt:
+                response = await self._client.post(url, **kwargs)
+                if response.status_code in {429, 500, 502, 503, 504}:
+                    try:
+                        response.raise_for_status()
+                    except httpx.HTTPStatusError as exc:
+                        logger.warning(
+                            "Transient provider error status=%s — retrying (attempt %s)",
+                            response.status_code,
+                            attempt.retry_state.attempt_number,
+                        )
+                        raise exc
+                return response
 
     def _prepare_chat_request(
         self,
@@ -157,10 +145,7 @@ class AIService:
         has_custom_instructions = context and bool(str(context.get('customInstructions') or '').strip())
 
         is_complex_request = has_custom_instructions or has_format_constraints or prompt_len >= 500 or bool(image)
-        if self.spec.is_local:
-            timeout_seconds = self.timeout_seconds_local
-        else:
-            timeout_seconds = self.timeout_seconds_slow if is_complex_request else self.timeout_seconds_fast
+        timeout_seconds = self.timeout_seconds_slow if is_complex_request else self.timeout_seconds_fast
 
         system_content = (
             "You are QuFLX AI, a precision binary options OTC trading assistant.\n\n"
@@ -242,7 +227,7 @@ class AIService:
             payload["reasoning_effort"] = reasoning_effort  # official xAI param post-May 2026
 
         headers: Dict[str, str] = {}
-        if conversation_id and not self.spec.is_local:
+        if conversation_id:
             headers['x-grok-conv-id'] = conversation_id
 
         return payload, headers, timeout_seconds, is_complex_request, ui_mode, verbosity
@@ -403,22 +388,32 @@ class AIService:
         except AIServiceError:
             raise
 
+        except httpx.HTTPStatusError as exc:
+            logger.error('AI provider failed after retries request_id=%s status=%s body=%s', request_id, exc.response.status_code, exc.response.text[:500])
+            raise AIServiceError(
+                code='provider_error',
+                user_message='AI provider returned an error.',
+                status_code=502,
+                retryable=False,
+                provider_status=exc.response.status_code,
+            )
+
         except httpx.TimeoutException:
             logger.error('AI provider timeout request_id=%s', request_id)
             raise AIServiceError(
                 code='timeout',
                 user_message='AI provider timed out.',
                 status_code=504,
-                retryable=True,
+                retryable=False,
             )
 
-        except httpx.RequestError:
-            logger.error('AI provider unreachable request_id=%s', request_id, exc_info=True)
+        except httpx.RequestError as exc:
+            logger.error('AI provider unreachable request_id=%s error=%s', request_id, exc, exc_info=True)
             raise AIServiceError(
                 code='provider_unreachable',
                 user_message='AI provider is unreachable.',
                 status_code=502,
-                retryable=True,
+                retryable=False,
             )
 
         except Exception:

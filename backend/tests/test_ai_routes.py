@@ -180,18 +180,18 @@ def test_ask_ai_route_unknown_model(client_with_registry):
     assert response.json()["code"] == "invalid_request"
 
 
-def test_ask_ai_route_gemma_context_too_large(client_with_registry, mock_registry):
-    """Context exceeding Gemma's 24 KB limit → 413 context_too_large."""
-    mock_svc = mock_registry._services["gemma-local"]
+def test_ask_ai_route_grok_context_too_large(client_with_registry, mock_registry):
+    """Context exceeding Grok's 150 KB limit → 413 context_too_large."""
+    mock_svc = mock_registry._services["grok-4"]
     # Ensure this is never called — context too large check fires first
     mock_svc._ask_side_effect = RuntimeError("should not be called")
 
-    # Build a context that definitely exceeds 24 KB
-    huge_context = {"data": "x" * 30_000}  # ~30 KB when serialized
+    # Build a context that definitely exceeds 150 KB
+    huge_context = {"data": "x" * 160_000}  # ~160 KB when serialized
 
     response = client_with_registry.post(
         "/api/v1/ai/ask",
-        json={"prompt": "test", "model": "gemma-local", "context": huge_context}
+        json={"prompt": "test", "model": "grok-4", "context": huge_context}
     )
     assert response.status_code == 413
     assert response.json()["code"] == "context_too_large"

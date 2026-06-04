@@ -13,7 +13,6 @@ class ProviderSpec:
     supports_voice_server: bool  # xAI Realtime compatible
     supports_vision: bool
     max_ctx_kb: int  # safety cap on serialized context
-    is_local: bool
     reasoning_effort: Optional[str] = None  # xAI param post-May 2026 ("low", "none", etc.)
 
 
@@ -32,7 +31,6 @@ def build_provider_specs() -> Dict[str, ProviderSpec]:
             supports_voice_server=True,
             supports_vision=True,
             max_ctx_kb=150,
-            is_local=False,
             reasoning_effort="low",
         ),
         "grok-4-fast": ProviderSpec(
@@ -44,18 +42,6 @@ def build_provider_specs() -> Dict[str, ProviderSpec]:
             supports_voice_server=True,
             supports_vision=True,
             max_ctx_kb=150,
-            is_local=False,
             reasoning_effort="none",
-        ),
-        "gemma-local": ProviderSpec(
-            key="gemma-local",
-            label="Gemma 4 E2B (Local)",
-            base_url=_env("LOCAL_AI_BASE_URL", "http://127.0.0.1:8080/v1"),
-            api_key_env=None,
-            model=_env("LOCAL_AI_MODEL", "gemma-4-2b-it-Q4_0"),
-            supports_voice_server=False,
-            supports_vision=True,
-            max_ctx_kb=24,
-            is_local=True,
         ),
     }

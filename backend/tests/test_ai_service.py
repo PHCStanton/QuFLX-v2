@@ -20,28 +20,6 @@ async def ai_service_grok(monkeypatch):
         supports_voice_server=True,
         supports_vision=True,
         max_ctx_kb=150,
-        is_local=False,
-    )
-    service = AIService(spec)
-    yield service
-    await service.close()
-
-
-@pytest.fixture
-async def ai_service_local(monkeypatch):
-    """AIService wired to the gemma-local provider spec (no auth, local)."""
-    monkeypatch.setenv("LOCAL_AI_BASE_URL", "http://127.0.0.1:8080/v1")
-    monkeypatch.setenv("LOCAL_AI_MODEL", "gemma-4-2b-it-Q4_0")
-    spec = ProviderSpec(
-        key="gemma-local",
-        label="Gemma 4 E2B (Local)",
-        base_url="http://127.0.0.1:8080/v1",
-        api_key_env=None,
-        model="gemma-4-2b-it-Q4_0",
-        supports_voice_server=False,
-        supports_vision=True,
-        max_ctx_kb=24,
-        is_local=True,
     )
     service = AIService(spec)
     yield service
@@ -62,7 +40,6 @@ async def ai_service_disabled(monkeypatch):
         supports_voice_server=True,
         supports_vision=True,
         max_ctx_kb=150,
-        is_local=False,
     )
     service = AIService(spec)
     yield service
@@ -137,16 +114,6 @@ async def test_service_close_grok(ai_service_grok):
     assert client is not None
     with patch.object(client, "aclose", new_callable=AsyncMock) as mock_aclose:
         await ai_service_grok.close()
-        mock_aclose.assert_called_once()
-
-
-@pytest.mark.asyncio
-async def test_service_close_local(ai_service_local):
-    """Local service (is_local=True) → client initialized, close() calls aclose()."""
-    # is_local=True → _enabled=True even with no API key → client IS initialized
-    assert ai_service_local._client is not None
-    with patch.object(ai_service_local._client, "aclose", new_callable=AsyncMock) as mock_aclose:
-        await ai_service_local.close()
         mock_aclose.assert_called_once()
 
 
@@ -263,24 +230,6 @@ async def test_cache_telemetry_grok(ai_service_grok):
 
 
 @pytest.mark.asyncio
-async def test_cache_telemetry_local_skips_conv_header(ai_service_local):
-    """Local provider → x-grok-conv-id header NOT attached."""
-    with patch.object(ai_service_local._client, "post") as mock_post:
-        mock_post.return_value = AsyncMock(
-            status_code=200,
-            json=lambda: {
-                "choices": [{"message": {"content": "ok"}}],
-                "model": "gemma-4-2b-it-Q4_0",
-                "usage": {"prompt_tokens": 100, "completion_tokens": 10},
-            },
-        )
-        await ai_service_local.ask(prompt="Local", conversation_id="conv-999")
-        args, kwargs = mock_post.call_args
-        # Local provider must not receive x-grok-conv-id
-        assert "x-grok-conv-id" not in kwargs.get("headers", {})
-
-
-@pytest.mark.asyncio
 async def test_ask_stream_yields_delta_and_done(ai_service_grok):
     """Streaming request yields delta chunks followed by a done event with meta."""
     stream_response = MagicMock()
@@ -361,94 +310,13 @@ async def test_probe_grok_unavailable(ai_service_grok):
 
 
 @pytest.mark.asyncio
-async def test_probe_local_uses_health_fallback(ai_service_local):
-    """Local probe falls back to /health when /models is unavailable."""
-    with patch.object(
-        ai_service_local._client,
-        "get",
-        new=AsyncMock(
-            side_effect=[
-                httpx.RequestError("models unavailable"),
-                AsyncMock(status_code=200),
-            ]
-        ),
-    ) as mock_get:
-        result = await ai_service_local.probe()
-
-    assert result is True
-    assert mock_get.await_count == 2
-    requested_urls = [call.args[0] for call in mock_get.await_args_list]
-    assert requested_urls == [
-        "http://127.0.0.1:8080/v1/models",
-        "http://127.0.0.1:8080/v1/health",
-    ]
-
-
-@pytest.mark.asyncio
-async def test_probe_local_uses_root_fallback(ai_service_local):
-    """Local probe accepts a reachable root endpoint after /models and /health fail."""
-    with patch.object(
-        ai_service_local._client,
-        "get",
-        new=AsyncMock(
-            side_effect=[
-                httpx.RequestError("models unavailable"),
-                httpx.RequestError("health unavailable"),
-                AsyncMock(status_code=404),
-            ]
-        ),
-    ) as mock_get:
-        result = await ai_service_local.probe()
-
-    assert result is True
-    assert mock_get.await_count == 3
-    requested_urls = [call.args[0] for call in mock_get.await_args_list]
-    assert requested_urls == [
-        "http://127.0.0.1:8080/v1/models",
-        "http://127.0.0.1:8080/v1/health",
-        "http://127.0.0.1:8080",
-    ]
-
-
-@pytest.mark.asyncio
-async def test_probe_local_disabled():
-    """Local provider with no API key → _enabled=False → probe() returns False."""
-    spec = ProviderSpec(
-        key="gemma-local", label="Gemma Local",
-        base_url="http://127.0.0.1:8080/v1",
-        api_key_env=None, model="gemma", supports_voice_server=False,
-        supports_vision=True, max_ctx_kb=24, is_local=False,
-    )
-    svc = AIService(spec)
-    result = await svc.probe()
-    assert result is False
-
-
-@pytest.mark.asyncio
 async def test_chat_url_composed_correctly():
     """chat_url property → base URL + /chat/completions."""
     spec = ProviderSpec(
         key="test", label="Test",
         base_url="https://api.x.ai/v1", api_key_env=None,
         model="grok-4", supports_voice_server=True, supports_vision=True,
-        max_ctx_kb=150, is_local=False,
+        max_ctx_kb=150,
     )
     svc = AIService(spec)
     assert svc.chat_url == "https://api.x.ai/v1/chat/completions"
-
-
-@pytest.mark.asyncio
-async def test_local_provider_no_auth():
-    """Local provider (no API key, is_local=True) → client initialized with no auth headers."""
-    spec = ProviderSpec(
-        key="gemma-local", label="Gemma Local",
-        base_url="http://127.0.0.1:8080/v1",
-        api_key_env=None, model="gemma-4-2b-it-Q4_0",
-        supports_voice_server=False, supports_vision=True,
-        max_ctx_kb=24, is_local=True,
-    )
-    svc = AIService(spec)
-    assert svc._enabled is True
-    assert svc._client is not None
-    # No Authorization header
-    assert "Authorization" not in svc._client.headers

@@ -14,7 +14,7 @@ import asyncio
 import logging
 import pandas as pd
 import numpy as np
-from typing import Dict, Any, Optional, Tuple
+from typing import Dict, Any, Iterable, Optional, Set, Tuple
 from fastapi import APIRouter, HTTPException, Body
 
 from backend.utils.data_store import get_candle_path
@@ -26,6 +26,115 @@ logger = logging.getLogger("gateway.indicators")
 
 
 # ── Series extraction helpers (vectorized — OPT-2 already applied here) ─────
+
+NUMERIC_SERIES_COLUMNS = [
+    "sma_20", "ema_16", "ema_89", "wma_20",
+    "rsi_14", "rsi_21", "stoch_k", "stoch_d", "williams_r", "roc_10",
+    "macd", "macd_signal", "macd_histogram",
+    "bb_upper", "bb_middle", "bb_lower", "bb_width", "bb_percent",
+    "atr_14", "atr_21", "adx", "plus_di", "minus_di",
+    "schaff_tc", "demarker", "cci",
+    "supertrend",
+    "support_level", "resistance_level",
+    "ema_21", "ema_50", "ema_100",
+    # INC-4: S/R Enhancement columns (Phases 1-5)
+    "resistance_zone_upper", "resistance_zone_lower",
+    "support_zone_upper", "support_zone_lower",
+    "dist_to_resistance", "dist_to_support",
+    "sr_flip_price",
+]
+STRING_SERIES_COLUMNS = ["supertrend_direction", "resistance_freshness", "support_freshness"]
+BOOL_SERIES_COLUMNS = ["sr_flip"]
+INT_SERIES_COLUMNS = ["resistance_touch_count", "support_touch_count"]
+
+ALL_SERIES_COLUMNS = (
+    NUMERIC_SERIES_COLUMNS
+    + STRING_SERIES_COLUMNS
+    + BOOL_SERIES_COLUMNS
+    + INT_SERIES_COLUMNS
+)
+
+# Frontend requests one representative key for grouped indicators. Expand those
+# keys to the companion series required for rendering while still omitting
+# unrelated indicators from the response payload.
+REQUESTED_SERIES_GROUPS = {
+    "macd": {"macd", "macd_signal", "macd_histogram"},
+    "macd_histogram": {"macd", "macd_signal", "macd_histogram"},
+    "bollinger_bands": {"bb_upper", "bb_middle", "bb_lower", "bb_width", "bb_percent"},
+    "bb_middle": {"bb_upper", "bb_middle", "bb_lower", "bb_width", "bb_percent"},
+    "bb_upper": {"bb_upper", "bb_middle", "bb_lower", "bb_width", "bb_percent"},
+    "bb_lower": {"bb_upper", "bb_middle", "bb_lower", "bb_width", "bb_percent"},
+    "adx": {"adx", "plus_di", "minus_di"},
+    "stoch": {"stoch_k", "stoch_d"},
+    "stoch_k": {"stoch_k", "stoch_d"},
+    "stoch_d": {"stoch_k", "stoch_d"},
+    "supertrend": {"supertrend", "supertrend_direction"},
+    "ema_cross": {"ema_21", "ema_50", "ema_100"},
+    "ema_21": {"ema_21", "ema_50", "ema_100"},
+    "support_resistance": {
+        "support_level", "resistance_level",
+        "resistance_zone_upper", "resistance_zone_lower",
+        "support_zone_upper", "support_zone_lower",
+        "dist_to_resistance", "dist_to_support",
+        "resistance_freshness", "support_freshness",
+        "resistance_touch_count", "support_touch_count",
+        "sr_flip", "sr_flip_price",
+    },
+    "support_level": {
+        "support_level", "resistance_level",
+        "resistance_zone_upper", "resistance_zone_lower",
+        "support_zone_upper", "support_zone_lower",
+        "dist_to_resistance", "dist_to_support",
+        "resistance_freshness", "support_freshness",
+        "resistance_touch_count", "support_touch_count",
+        "sr_flip", "sr_flip_price",
+    },
+    "resistance_level": {
+        "support_level", "resistance_level",
+        "resistance_zone_upper", "resistance_zone_lower",
+        "support_zone_upper", "support_zone_lower",
+        "dist_to_resistance", "dist_to_support",
+        "resistance_freshness", "support_freshness",
+        "resistance_touch_count", "support_touch_count",
+        "sr_flip", "sr_flip_price",
+    },
+    "rsi": {"rsi_14"},
+    "atr": {"atr_14"},
+    "stc": {"schaff_tc"},
+    "roc": {"roc_10"},
+}
+
+
+def _requested_series_columns(requested_indicators: Optional[Iterable[Any]]) -> Optional[Set[str]]:
+    """Return requested output columns, or None to preserve the legacy full payload."""
+    if not requested_indicators:
+        return None
+
+    if isinstance(requested_indicators, str):
+        indicator_values = (requested_indicators,)
+    else:
+        try:
+            indicator_values = iter(requested_indicators)
+        except TypeError:
+            return None
+
+    requested_columns: Set[str] = set()
+    for indicator in indicator_values:
+        if not isinstance(indicator, str):
+            continue
+        key = indicator.strip()
+        if not key:
+            continue
+        requested_columns.update(REQUESTED_SERIES_GROUPS.get(key, {key}))
+
+    return requested_columns or None
+
+
+def _filter_columns(columns: Iterable[str], requested_columns: Optional[Set[str]]) -> list:
+    if requested_columns is None:
+        return list(columns)
+    return [col for col in columns if col in requested_columns]
+
 
 def _extract_numeric(result_df: pd.DataFrame, col_name: str) -> list:
     if col_name not in result_df.columns:
@@ -73,37 +182,21 @@ def _extract_int(result_df: pd.DataFrame, col_name: str) -> list:
     return [{"time": int(t), "value": int(v)} for t, v in zip(times, values)]
 
 
-def _build_series(result_df: pd.DataFrame) -> Dict[str, list]:
-    """Build the full series dict from a calculated result DataFrame."""
+def _build_series(
+    result_df: pd.DataFrame,
+    requested_indicators: Optional[Iterable[Any]] = None,
+) -> Dict[str, list]:
+    """Build a response series dict, filtered to requested indicators when provided."""
     series: Dict[str, list] = {}
+    requested_columns = _requested_series_columns(requested_indicators)
 
-    numeric_cols = [
-        "sma_20", "ema_16", "ema_89", "wma_20",
-        "rsi_14", "rsi_21", "stoch_k", "stoch_d", "williams_r", "roc_10",
-        "macd", "macd_signal", "macd_histogram",
-        "bb_upper", "bb_middle", "bb_lower", "bb_width", "bb_percent",
-        "atr_14", "atr_21", "adx", "plus_di", "minus_di",
-        "schaff_tc", "demarker", "cci",
-        "supertrend",
-        "support_level", "resistance_level",
-        "ema_21", "ema_50", "ema_100",
-        # INC-4: S/R Enhancement columns (Phases 1-5)
-        "resistance_zone_upper", "resistance_zone_lower",
-        "support_zone_upper", "support_zone_lower",
-        "dist_to_resistance", "dist_to_support",
-        "sr_flip_price",
-    ]
-    string_cols = ["supertrend_direction", "resistance_freshness", "support_freshness"]
-    bool_cols = ["sr_flip"]
-    int_cols = ["resistance_touch_count", "support_touch_count"]
-
-    for col in numeric_cols:
+    for col in _filter_columns(NUMERIC_SERIES_COLUMNS, requested_columns):
         series[col] = _extract_numeric(result_df, col)
-    for col in string_cols:
+    for col in _filter_columns(STRING_SERIES_COLUMNS, requested_columns):
         series[col] = _extract_string(result_df, col)
-    for col in bool_cols:
+    for col in _filter_columns(BOOL_SERIES_COLUMNS, requested_columns):
         series[col] = _extract_bool(result_df, col)
-    for col in int_cols:
+    for col in _filter_columns(INT_SERIES_COLUMNS, requested_columns):
         series[col] = _extract_int(result_df, col)
 
     return series
@@ -116,6 +209,7 @@ def _calculate_in_thread(
     pipeline_params: Dict[str, Any],
     current_candle: Optional[Dict[str, Any]],
     timeframe_min: int = 1,
+    requested_indicators: Optional[Iterable[Any]] = None,
 ) -> Tuple[pd.DataFrame, Dict[str, list], int]:
     """
     Synchronous calculation — safe to run in a thread pool.
@@ -130,8 +224,9 @@ def _calculate_in_thread(
         timeframe_min=timeframe_min,
         pipeline_params=pipeline_params,
         current_candle=current_candle,
+        requested_indicators=requested_indicators,
     )
-    series = _build_series(result_df)
+    series = _build_series(result_df, requested_indicators)
     return result_df, series, row_count
 
 
@@ -198,7 +293,7 @@ async def calculate_indicators(payload: Dict[str, Any] = Body(...)):
     asset = normalize_asset(asset)
 
     timeframe = payload.get("timeframe", "1m")
-    indicators = payload.get("indicators", [])   # accepted for API compat, not used to filter
+    indicators = payload.get("indicators", [])
     params = payload.get("params", {})
     current_candle = payload.get("current_candle")
 
@@ -249,6 +344,7 @@ async def calculate_indicators(payload: Dict[str, Any] = Body(...)):
             pipeline_params,
             current_candle,
             timeframe_min,  # Fix 2: pass actual timeframe to pipeline
+            indicators,
         )
 
         return {

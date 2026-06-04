@@ -18,8 +18,17 @@ def _build_cache_key(
     normalized_asset: str,
     timeframe_min: int,
     pipeline_params: Optional[Dict[str, Any]],
+    requested_indicators: Optional[Any] = None,
 ) -> Tuple[str, int, str]:
-    params_signature = json.dumps(pipeline_params or {}, sort_keys=True, separators=(",", ":"), default=str)
+    params_signature = json.dumps(
+        {
+            "params": pipeline_params or {},
+            "requested": requested_indicators or [],
+        },
+        sort_keys=True,
+        separators=(",", ":"),
+        default=str,
+    )
     return normalized_asset, timeframe_min, params_signature
 
 
@@ -28,13 +37,14 @@ def calculate_indicators_for_asset(
     timeframe_min: int,
     pipeline_params: Optional[Dict[str, Any]] = None,
     current_candle: Optional[Dict[str, Any]] = None,
+    requested_indicators: Optional[Any] = None,
 ) -> Tuple[pd.DataFrame, int]:
     """
     Calculate indicators for one asset/timeframe using the in-process pipeline.
     Safe to call from asyncio.to_thread().
     """
     normalized_asset = normalize_asset(asset)
-    cache_key = _build_cache_key(normalized_asset, timeframe_min, pipeline_params)
+    cache_key = _build_cache_key(normalized_asset, timeframe_min, pipeline_params, requested_indicators)
     csv_path = get_candle_path(normalized_asset, timeframe_to_str(timeframe_min))
     if not csv_path or not csv_path.exists():
         raise FileNotFoundError(f"History not found for {normalized_asset} @ {timeframe_min}m")
@@ -89,7 +99,11 @@ def calculate_indicators_for_asset(
 
     df.columns = [str(col).lower() for col in df.columns]
     pipeline = TechnicalIndicatorsPipeline(config={"indicator_params": pipeline_params or {}})
-    result_df = pipeline.calculate_indicators(df, timeframe_min=timeframe_min)
+    result_df = pipeline.calculate_indicators(
+        df,
+        timeframe_min=timeframe_min,
+        requested_indicators=requested_indicators,
+    )
 
     if current_candle is None:
         with _INDICATOR_CACHE_LOCK:
