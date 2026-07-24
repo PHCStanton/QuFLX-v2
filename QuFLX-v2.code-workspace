@@ -2,6 +2,9 @@
   "folders": [
     {
       "path": "."
+    },
+    {
+      "path": "../../v3/OTC_SNIPER"
     }
   ],
   "settings": {

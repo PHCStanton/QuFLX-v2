@@ -108,6 +108,26 @@ async def refresh_assets(payload: Dict[str, Any] = Body(...)):
         stdout_str = process_result.stdout.strip()
         stderr_str = process_result.stderr.strip()
 
+        def _user_facing_error(err_msg: str, raw_stdout: str) -> str:
+            msg = (err_msg or "Unknown error").strip()
+            page_hint = ""
+            # Runner often prints: Attached to Chrome session: <url>
+            m = re.search(r"Attached to Chrome session:\s*(\S+)", raw_stdout or "")
+            if m:
+                page_url = m.group(1)
+                page_hint = f" Chrome is currently on: {page_url}."
+                if "pocketoption" not in page_url.lower() and "po.market" not in page_url.lower():
+                    page_hint += (
+                        " Open the Pocket Option trading terminal in that Chrome window "
+                        "(not cashier/payment/login pages), then try Get Assets again."
+                    )
+            if "dropdown" in msg.lower() or "toggle" in msg.lower():
+                return (
+                    f"{msg}.{page_hint} "
+                    "Ensure Chrome debug session is on the live PO chart and the Assets pair selector is visible."
+                ).strip()
+            return f"{msg}.{page_hint}".strip() if page_hint else msg
+
         if process_result.returncode != 0:
             # If we have JSON in stdout even on failure, use that error
             try:
@@ -115,40 +135,48 @@ async def refresh_assets(payload: Dict[str, Any] = Body(...)):
                 err_msg = err_json.get("error") or stderr_str or "Unknown error"
             except Exception:
                 err_msg = stderr_str or stdout_str or "Unknown error"
-                
-            logger.error(f"Error refreshing assets (code {process_result.returncode}): {err_msg}")
-            raise HTTPException(status_code=500, detail=f"Script execution failed: {err_msg}")
-            
+
+            detail = _user_facing_error(str(err_msg), stdout_str)
+            logger.error(f"Error refreshing assets (code {process_result.returncode}): {detail}")
+            raise HTTPException(status_code=500, detail=detail)
+
         try:
             output_json = parse_script_json(stdout_str)
-            if not output_json.get("ok"):
-                raise HTTPException(status_code=500, detail=f"Script returned error: {output_json.get('error')}")
-
-            data = output_json.get("data", {})
-            processed = data.get("processed", {})
-            selected_now = processed.get("selected_now", []) if isinstance(processed, dict) else []
-            already_favorited = processed.get("already_favorited", []) if isinstance(processed, dict) else []
-            eligible = [a for a in (selected_now + already_favorited) if isinstance(a, str)]
-            assets = sorted({a for a in eligible})
-
-            return {
-                "assets": assets,
-                "metadata": {
-                    "total_processed": processed.get("counts", {}).get("rows_seen", 0),
-                    "starred_now": len(selected_now),
-                    "already_favorited": len(already_favorited),
-                    "skipped_max_limit": processed.get("counts", {}).get("skipped_max_limit", 0),
-                    "max_assets_limit": max_assets,
-                    "include_assets_specified": bool(include_assets),
-                    "ignore_assets_specified": bool(ignore_assets),
-                    "filter_mode": filter_mode,
-                },
-            }
-
         except Exception as e:
-            logger.error(f"Invalid JSON output from refresh_assets: {e} | raw={stdout_str}")
-            raise HTTPException(status_code=500, detail="Invalid script output")
-            
+            logger.error(f"Invalid JSON output from refresh_assets: {e} | raw={stdout_str[:500]}")
+            raise HTTPException(
+                status_code=502,
+                detail="Asset refresh script returned unreadable output. Check Chrome is attached and try again.",
+            )
+
+        if not output_json.get("ok"):
+            detail = _user_facing_error(str(output_json.get("error") or "Asset refresh failed"), stdout_str)
+            logger.error(f"refresh_assets capability failed: {detail}")
+            raise HTTPException(status_code=500, detail=detail)
+
+        data = output_json.get("data", {})
+        processed = data.get("processed", {})
+        selected_now = processed.get("selected_now", []) if isinstance(processed, dict) else []
+        already_favorited = processed.get("already_favorited", []) if isinstance(processed, dict) else []
+        eligible = [a for a in (selected_now + already_favorited) if isinstance(a, str)]
+        assets = sorted({a for a in eligible})
+
+        return {
+            "assets": assets,
+            "metadata": {
+                "total_processed": processed.get("counts", {}).get("rows_seen", 0),
+                "starred_now": len(selected_now),
+                "already_favorited": len(already_favorited),
+                "skipped_max_limit": processed.get("counts", {}).get("skipped_max_limit", 0),
+                "max_assets_limit": max_assets,
+                "include_assets_specified": bool(include_assets),
+                "ignore_assets_specified": bool(ignore_assets),
+                "filter_mode": filter_mode,
+            },
+        }
+
+    except HTTPException:
+        raise
     except Exception as e:
         error_trace = traceback.format_exc()
         logger.error(f"Refresh assets failed with exception: {e}\n{error_trace}")

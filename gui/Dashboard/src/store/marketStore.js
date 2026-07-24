@@ -144,7 +144,9 @@ const createTickerSlice = () => ({
   monitoringAssetKeys: [],
   quotesByAssetKey: {},
   baselineByAssetKey: {},
-  alertFeed: [], // [{ asset, regime, direction, expiry, price, confluence, ai_confirmed, ai_confidence, timestamp }]
+  alertFeed: [], // [{ type, asset, regime, direction, expiry, price, confluence, ai_confirmed, ai_confidence, timestamp }]
+  alertLastReadAt: null,
+  latestSignalToast: null, // ephemeral toast payload for TopBar notifier
   currentRegime: null,
   lastTickTimestamp: null
 });
@@ -224,7 +226,13 @@ const createMarketSlice = (set, get) => ({
   selectedAsset: 'AUDNZDOTC',
   selectedAssetKey: normalizeAsset('AUDNZDOTC'),
   selectedAssetLoading: false,
+  markAlertsRead: () => {
+    set({ alertLastReadAt: Date.now(), latestSignalToast: null });
+  },
+  clearSignalToast: () => set({ latestSignalToast: null }),
+  clearAlertFeed: () => set({ alertFeed: [], alertLastReadAt: Date.now(), latestSignalToast: null }),
   publishMonitoringAssets: () => {
+    // Dispatcher whitelist only — never expand workers to the full payout ticker list.
     const { socket, monitoringAssetKeys } = get();
     if (!socket || !socket.connected) return;
     const normalized = uniq((monitoringAssetKeys || []).map((k) => normalizeAsset(k)).filter(Boolean));
@@ -263,12 +271,13 @@ const createMarketSlice = (set, get) => ({
     if (!asset) return;
     const nextAssetKey = normalizeAsset(asset);
 
+    // Preserve multi-asset tick/quote buffers so OTC ticker keeps streaming for
+    // previously selected / payout-list assets. Only chart overlays reset.
     set({
       selectedAsset: asset,
       selectedAssetKey: nextAssetKey,
       selectedAssetLoading: true,
-      marketData: {},       // Clear old tick data immediately
-      indicatorSeries: {},  // Clear stale indicator data so old S/R lines don't linger
+      indicatorSeries: {},
     });
 
     const { settings } = (await import('./settingsStore')).default.getState();
@@ -806,8 +815,8 @@ const createMarketSlice = (set, get) => ({
       selectedAsset: asset,
       selectedAssetKey: assetKey,
       selectedAssetLoading: true,
-      marketData: {},       // Clear old tick data immediately
-      indicatorSeries: {},  // Clear stale indicator data
+      // Keep multi-asset marketData/quotes so ticker streaming stays continuous.
+      indicatorSeries: {},
       historyStatus: { ...state.historyStatus, [historyKey]: 'loading' }
     }));
 
@@ -852,7 +861,15 @@ const createMarketSlice = (set, get) => ({
     get().syncSubscriptions();
   },
   computeRequiredAssetKeys: (overrideSelectedAssetKey) => {
-    const { selectedAssetKey, monitoringAssetKeys } = get();
+    // Socket interest set (rooms) — NOT the same as Redis dispatcher whitelist.
+    // Include: chart selection + Monitor Pool + capped payout/ticker list so OTC
+    // ticker quotes keep updating when switching chart assets.
+    const {
+      selectedAssetKey,
+      monitoringAssetKeys,
+      payoutAssets,
+      tickerMaxAssets,
+    } = get();
     let nextAssetKey = selectedAssetKey;
     if (overrideSelectedAssetKey) {
       nextAssetKey = overrideSelectedAssetKey;
@@ -866,6 +883,12 @@ const createMarketSlice = (set, get) => ({
       if (assetKey) {
         required.push(assetKey);
       }
+    });
+    const cap = Math.max(1, Number(tickerMaxAssets) || 15);
+    const payout = Array.isArray(payoutAssets) ? payoutAssets : [];
+    payout.slice(0, cap).forEach((asset) => {
+      const key = normalizeAsset(asset);
+      if (key) required.push(key);
     });
     return uniq(required.map((k) => normalizeAsset(k)).filter(Boolean));
   },
@@ -957,8 +980,12 @@ const createMarketSlice = (set, get) => ({
 
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        const detail = data?.detail || data?.error || `Asset refresh failed (HTTP ${res.status})`;
-        set({ lastError: detail });
+        // FastAPI may return detail as string or nested object
+        let detail = data?.detail || data?.error || `Asset refresh failed (HTTP ${res.status})`;
+        if (detail && typeof detail === 'object') {
+          detail = detail.error || detail.message || detail.user_message || JSON.stringify(detail);
+        }
+        set({ lastError: String(detail) });
         return;
       }
 
@@ -1326,8 +1353,9 @@ const createConnectionSlice = (set, get) => ({
         const baseline = state.quotesByAssetKey[assetKey]?.baseline || price;
         const changePct = ((price - baseline) / baseline) * 100;
 
+        const receivedAt = Date.now();
         return {
-          lastTickTimestamp: Date.now(),
+          lastTickTimestamp: receivedAt,
           marketData: {
             ...state.marketData,
             [assetKey]: newData
@@ -1342,7 +1370,8 @@ const createConnectionSlice = (set, get) => ({
               price,
               baseline,
               changePct,
-              timestamp
+              timestamp,
+              receivedAt,
             }
           }
         };
@@ -1357,11 +1386,24 @@ const createConnectionSlice = (set, get) => ({
     });
 
     socket.on('new_alert', (data) => {
-      console.log('New In-App Alert:', data);
+      if (!data || typeof data !== 'object') return;
+      // Local notifier only shows actionable tiers (developing + immediate).
+      // Market warnings are suppressed at the dispatcher and ignored here.
+      const alertType = String(data.type || data.status || 'immediate_action').toLowerCase();
+      if (alertType.includes('warning') || alertType === 'market_warning') {
+        return;
+      }
+      const normalized = {
+        ...data,
+        type: data.type || (alertType === 'developing' ? 'developing' : 'immediate_action'),
+        timestamp: data.timestamp || new Date().toISOString(),
+        receivedAt: Date.now(),
+      };
+      console.log('New In-App Alert:', normalized);
       set((state) => ({
-        alertFeed: [data, ...state.alertFeed].slice(0, 50)
+        alertFeed: [normalized, ...state.alertFeed].slice(0, 50),
+        latestSignalToast: normalized,
       }));
-      // Play alert sound for new signal
       try {
         const audio = new Audio(alertSignalSound);
         audio.volume = 0.6;

@@ -2,6 +2,7 @@ import useMarketStore from '../store/marketStore';
 import { useStreamHealth } from '../hooks/useStreamHealth';
 import StatusIndicator from './StatusIndicator';
 import ProfileMenu from './ProfileMenu';
+import NotificationBell from './NotificationBell';
 
 const TopBar = () => {
   const { 
@@ -49,6 +50,7 @@ const TopBar = () => {
       </div>
       
       <div className="flex items-center gap-4">
+        <NotificationBell />
         <ProfileMenu />
       </div>
     </header>

@@ -705,6 +705,12 @@ class FavoriteStarSelect(Capability):
         except Exception:
             return False
 
+    def _current_page_url(self, ctx: Ctx) -> str:
+        try:
+            return str(getattr(ctx.driver, "current_url", "") or "")
+        except Exception:
+            return ""
+
     def _open_assets_dropdown(self, ctx: Ctx) -> Tuple[Dict[str, Any], Optional[Any]]:
         meta: Dict[str, Any] = {
             "opened": False,
@@ -716,6 +722,17 @@ class FavoriteStarSelect(Capability):
             "error": None,
         }
         drv = ctx.driver
+        page_url = self._current_page_url(ctx)
+        meta["page_url"] = page_url
+
+        # Fail fast when Chrome is attached to cashier/login/payment instead of PO trading UI.
+        lower = page_url.lower()
+        if page_url and ("pocketoption" not in lower and "po.market" not in lower):
+            meta["error"] = (
+                "Assets dropdown toggle not found — Chrome is not on Pocket Option trading UI "
+                f"(current page: {page_url}). Navigate the debug Chrome window to the live chart, then retry."
+            )
+            return meta, None
 
         if self._is_assets_panel_open(ctx):
             meta["opened"] = True
@@ -763,7 +780,13 @@ class FavoriteStarSelect(Capability):
         meta["button_el"] = button_el
 
         if not button_el:
-            meta["error"] = "Assets dropdown toggle not found"
+            if page_url:
+                meta["error"] = (
+                    f"Assets dropdown toggle not found on page {page_url}. "
+                    "Open the Pocket Option chart, ensure the pair/asset selector is visible, then retry."
+                )
+            else:
+                meta["error"] = "Assets dropdown toggle not found"
             return meta, None
 
         try:
