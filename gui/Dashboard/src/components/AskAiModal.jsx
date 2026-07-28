@@ -23,14 +23,23 @@ const PRESETS = [
   {
     id: 'quick_predict',
     title: 'Quick Predict',
-    description: 'Fast entry, expiry, and pending-order setup',
-    promptTemplate: ({ asset, timeframe }) => `FAST PREDICT for ${asset || 'current asset'} ${timeframe || 'current timeframe'}.
-Use indicator confluences from context. Require 3+ aligned signals.
-Format EXACTLY:
-Bias: CALL/PUT (Confidence: High/Medium/Low)
-Confluences: [list 3 strongest aligned indicators]
-Expiry: [15s/30s/1m/3m/5m based on ADX strength]
-Invalidation: [price level or condition]`
+    description: 'Immediate entry, confidence %, and pending-order levels',
+    promptTemplate: ({ asset, timeframe }) => `QUICK PREDICT for ${asset || 'current asset'} on ${timeframe || 'current timeframe'}.
+
+Provide this information FIRST:
+1. Immediate Entry — best expiry from: 15sec, 30sec, 1min, 3min, 5min
+2. CALL or PUT
+3. Rating from 1%–100% Confidence
+4. Any Probable Pending Orders — specific market price and/or specific time to enter CALL or PUT for the most likely profitable expiry (15sec, 30sec, 1min, 3min, 5min)
+
+Provide this information LAST:
+RULES:
+1. Do NOT do an in-depth market analysis.
+2. Identify the Type of Market Regime currently active for this asset (brief).
+3. Which indicators/confluences were used (brief).
+4. Major risks and pitfalls to look out for (brief).
+
+Use ONLY the provided TradingContext. Be decisive and skimmable.`
   },
   {
     id: 'full_report',
@@ -159,7 +168,7 @@ const AskAiModal = ({
   } = useMarketStore();
 
   const [selectedPresetId, setSelectedPresetId] = useState('market_overview');
-  const [localImageSource, setLocalImageSource] = useState(settings?.ai?.imageSource || 'live');
+  const [localImageSource, setLocalImageSource] = useState(settings?.ai?.imageSource || 'none');
   const [answer, setAnswer] = useState('');
   const [isThinking, setIsThinking] = useState(false);
   const [transcriptDraft, setTranscriptDraft] = useState('');
@@ -296,7 +305,7 @@ const AskAiModal = ({
     setAnswer('');
     setIsThinking(false);
     setTranscriptDraft('');
-    setLocalImageSource(settings?.ai?.imageSource || 'live');
+    setLocalImageSource(settings?.ai?.imageSource || 'none');
     setReadAnswerAloud(false);
   }, [isOpen, settings?.ai?.imageSource]);
 

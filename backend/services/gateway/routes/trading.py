@@ -10,7 +10,7 @@ import logging
 import httpx
 import re
 from typing import Any, Dict, Optional
-from fastapi import APIRouter, HTTPException, status
+from fastapi import APIRouter, Header, HTTPException, status
 from pydantic import BaseModel, Field, field_validator
 
 logger = logging.getLogger("gateway.trading.proxy")
@@ -20,6 +20,46 @@ router = APIRouter()
 SSID_SERVICE_PORT = os.getenv("QFLX_SSID_SERVICE_PORT", "8001")
 SSID_SERVICE_URL = f"http://127.0.0.1:{SSID_SERVICE_PORT}/api"
 PROXY_TIMEOUT_SECONDS = float(os.getenv("QFLX_SSID_PROXY_TIMEOUT_SECONDS", "35"))
+
+# Safety guards (local-first trading)
+def _max_trade_amount() -> float:
+    try:
+        return max(1.0, float(os.getenv("QFLX_MAX_TRADE_AMOUNT", "100")))
+    except (TypeError, ValueError):
+        return 100.0
+
+
+def _allow_real_trading() -> bool:
+    return str(os.getenv("QFLX_ALLOW_REAL_TRADING", "0")).strip().lower() in {
+        "1", "true", "yes", "on",
+    }
+
+
+def _require_trading_token(x_trading_token: Optional[str]) -> None:
+    """Optional shared secret. When QFLX_TRADING_TOKEN is set, all trade mutations need it."""
+    expected = str(os.getenv("QFLX_TRADING_TOKEN", "")).strip()
+    if not expected:
+        return
+    provided = (x_trading_token or "").strip()
+    if provided != expected:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail={"success": False, "error": "Invalid or missing trading token (X-Trading-Token)."},
+        )
+
+
+def _guard_real_mode(demo: bool) -> None:
+    if demo:
+        return
+    if not _allow_real_trading():
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail={
+                "success": False,
+                "error": "Real-mode trading is disabled. Set QFLX_ALLOW_REAL_TRADING=1 to enable.",
+            },
+        )
+
 
 # Shared httpx client for connection pooling (created lazily, reused across requests)
 _shared_client: Optional[httpx.AsyncClient] = None
@@ -77,6 +117,14 @@ class ExecuteTradeRequest(BaseModel):
         if not v:
             raise ValueError("asset cannot be empty")
         return v
+
+    @field_validator("amount")
+    @classmethod
+    def validate_amount_cap(cls, v: float) -> float:
+        cap = _max_trade_amount()
+        if float(v) > cap:
+            raise ValueError(f"amount exceeds QFLX_MAX_TRADE_AMOUNT cap ({cap})")
+        return float(v)
 
 class SwitchModeRequest(BaseModel):
     demo: bool = Field(..., description="True = demo, False = real")
@@ -168,13 +216,21 @@ async def _proxy_request(method: str, path: str, json_data: Optional[Dict[str, A
 # ---------------------------------------------------------------------------
 
 @router.post("/connect")
-async def connect_trading(req: ConnectRequest) -> Dict[str, Any]:
+async def connect_trading(
+    req: ConnectRequest,
+    x_trading_token: Optional[str] = Header(default=None, alias="X-Trading-Token"),
+) -> Dict[str, Any]:
     """Proxy connect request to SSID Service."""
+    _require_trading_token(x_trading_token)
+    _guard_real_mode(req.demo)
     return await _proxy_request("POST", "/connect", req.model_dump())
 
 @router.post("/disconnect")
-async def disconnect_trading() -> Dict[str, Any]:
+async def disconnect_trading(
+    x_trading_token: Optional[str] = Header(default=None, alias="X-Trading-Token"),
+) -> Dict[str, Any]:
     """Proxy disconnect request to SSID Service."""
+    _require_trading_token(x_trading_token)
     return await _proxy_request("POST", "/disconnect")
 
 @router.get("/status")
@@ -183,8 +239,12 @@ async def get_trading_status() -> Dict[str, Any]:
     return await _proxy_request("GET", "/status")
 
 @router.post("/execute")
-async def execute_trade(req: ExecuteTradeRequest) -> Dict[str, Any]:
+async def execute_trade(
+    req: ExecuteTradeRequest,
+    x_trading_token: Optional[str] = Header(default=None, alias="X-Trading-Token"),
+) -> Dict[str, Any]:
     """Proxy trade execution to SSID Service."""
+    _require_trading_token(x_trading_token)
     return await _proxy_request("POST", "/trade", req.model_dump())
 
 @router.get("/result/{order_id}")
@@ -193,8 +253,13 @@ async def get_trade_result(order_id: str) -> Dict[str, Any]:
     return await _proxy_request("GET", f"/result/{order_id}")
 
 @router.post("/switch-mode")
-async def switch_trading_mode(req: SwitchModeRequest) -> Dict[str, Any]:
+async def switch_trading_mode(
+    req: SwitchModeRequest,
+    x_trading_token: Optional[str] = Header(default=None, alias="X-Trading-Token"),
+) -> Dict[str, Any]:
     """Proxy mode switch to SSID Service."""
+    _require_trading_token(x_trading_token)
+    _guard_real_mode(req.demo)
     return await _proxy_request("POST", "/switch-mode", req.model_dump())
 
 @router.get("/ssid-status")

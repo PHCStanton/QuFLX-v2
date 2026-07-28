@@ -108,14 +108,24 @@ const useAskAi = ({
     }
 
     const trimmedPrompt = prompt.trim();
-    const complexPrompt = trimmedPrompt.length >= 450;
+    const mode = String(uiMode || context?.uiMode || '').toLowerCase();
 
-    if (complexPrompt) {
-      context = shrinkContext({ context, level: 'normal' });
+    // Always keep modal/quick asks lean; shrink long insights prompts too.
+    // Shrink only ticks/candles — backend TA-Lib snapshots are injected server-side.
+    if (mode === 'modal' || trimmedPrompt.length >= 300) {
+      context = shrinkContext({
+        context,
+        level: mode === 'modal' ? 'aggressive' : 'normal',
+      });
     }
 
+    // Force backend TA-Lib pipeline as analysis source of truth.
+    context.skipBackendIndicators = false;
+    context.preferBackendIndicators = true;
+
     const src = imageSourceOverride || imageSource;
-    let usedImageSource = String(src || 'live');
+    // Default to no image — live capture is the biggest local latency cost.
+    let usedImageSource = String(src || 'none');
     const controller = new AbortController();
     abortRef.current = controller;
 
@@ -132,11 +142,16 @@ const useAskAi = ({
         });
       };
 
-      const runRequest = async ({ requestContext, requestImageSource }) => {
+      // Prefer streaming whenever the client supports it (faster perceived TTFT).
+      const preferStream = typeof askAIStream === 'function';
+
+      const runRequest = async ({ requestContext, requestImageSource, allowStream = true }) => {
         const image = await resolveImage(requestImageSource);
-        if (typeof onChunk === 'function' && typeof askAIStream === 'function') {
+        if (allowStream && preferStream && (typeof onChunk === 'function' || mode === 'modal')) {
           let streamedAnswer = '';
           let streamedMeta = null;
+          const noop = () => {};
+          const emit = typeof onChunk === 'function' ? onChunk : noop;
 
           for await (const chunk of askAIStream({
             prompt: trimmedPrompt,
@@ -149,7 +164,7 @@ const useAskAi = ({
               const delta = String(chunk.delta || '');
               if (!delta) continue;
               streamedAnswer += delta;
-              onChunk(streamedAnswer, delta);
+              emit(streamedAnswer, delta);
               continue;
             }
 
@@ -157,7 +172,7 @@ const useAskAi = ({
               streamedMeta = chunk.meta || null;
               if (typeof chunk.answer === 'string' && chunk.answer) {
                 streamedAnswer = chunk.answer;
-                onChunk(streamedAnswer, '');
+                emit(streamedAnswer, '');
               }
             }
           }
@@ -182,8 +197,15 @@ const useAskAi = ({
         response = await runRequest({ requestContext: context, requestImageSource: src });
       } catch (err) {
         if (isTimeoutError(err)) {
+          // One shrink retry, no image — still keep backend indicators.
           const retryContext = shrinkContext({ context, level: 'aggressive' });
-          response = await runRequest({ requestContext: retryContext, requestImageSource: 'none' });
+          retryContext.skipBackendIndicators = false;
+          retryContext.preferBackendIndicators = true;
+          response = await runRequest({
+            requestContext: retryContext,
+            requestImageSource: 'none',
+            allowStream: true,
+          });
           context = retryContext;
           usedImageSource = 'none';
         } else {

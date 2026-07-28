@@ -873,21 +873,40 @@ const SettingsPanel = () => {
           defaultOpen={false}
           bodyClassName="grid grid-cols-1 md:grid-cols-2 gap-6 p-4"
         >
-          <SettingRow label="Enable AI Confirmation" description="Use AI to verify scanner alerts before dispatching">
+          <SettingRow
+            label="Enable AI Confirmation"
+            description="When on, Immediate Action signals require Grok confirmation (slower, higher quality). When off, scanner signals dispatch immediately."
+          >
             <NeomorphicSwitch
-              checked={settings.alerts?.enableAIConfirm || false}
-              onChange={() => updateSection('alerts', { enableAIConfirm: !settings.alerts?.enableAIConfirm })}
+              checked={settings.alerts?.enableAIConfirm !== false}
+              onChange={() => updateSection('alerts', { enableAIConfirm: !(settings.alerts?.enableAIConfirm !== false) })}
             />
           </SettingRow>
 
-          <SettingRow label="Min AI Confidence" description="Minimum score (0-1) for AI to approve an alert">
+          <SettingRow label="Min AI Confidence" description="Minimum score (0–1) for AI to approve an Immediate Action alert">
             <SliderInput
               value={settings.alerts?.minAIConfidence ?? 0.7}
               min={0}
               max={1}
               step={0.1}
               onChange={(val) => updateSection('alerts', { minAIConfidence: val })}
+              disabled={settings.alerts?.enableAIConfirm === false}
             />
+          </SettingRow>
+
+          <SettingRow
+            label="Notification Channel"
+            description="Where Developing + Immediate Action signals are delivered"
+          >
+            <select
+              value={settings.alerts?.notificationChannel || 'both'}
+              onChange={(e) => updateSection('alerts', { notificationChannel: e.target.value })}
+              className="w-full bg-card-bg border border-border-primary rounded px-3 py-1.5 text-xs text-text-primary focus:outline-none focus:ring-1 focus:ring-accent-green"
+            >
+              <option value="both">Discord and Native</option>
+              <option value="discord_only">Only Discord</option>
+              <option value="native_only">Only Native (Bell)</option>
+            </select>
           </SettingRow>
 
           <SettingRow label="Pulse Candle Count" description="Number of candles used for technical analysis">
@@ -938,13 +957,17 @@ const SettingsPanel = () => {
             />
           </SettingRow>
 
-          <SettingRow label="Discord Webhook URL" description="Target for alert notifications">
+          <SettingRow
+            label="Discord Webhook URL"
+            description="Required when channel includes Discord. Leave empty to skip Discord delivery."
+          >
             <input
               type="text"
               value={settings.alerts?.discordWebhookUrl || ''}
               onChange={(e) => updateSection('alerts', { discordWebhookUrl: e.target.value })}
               placeholder="https://discord.com/api/webhooks/..."
-              className="w-full bg-card-bg border border-border-primary rounded px-3 py-1.5 text-xs text-text-primary focus:outline-none focus:ring-1 focus:ring-accent-green"
+              disabled={settings.alerts?.notificationChannel === 'native_only'}
+              className="w-full bg-card-bg border border-border-primary rounded px-3 py-1.5 text-xs text-text-primary focus:outline-none focus:ring-1 focus:ring-accent-green disabled:opacity-50"
             />
           </SettingRow>
 

@@ -37,14 +37,24 @@ const SignalRow = ({ alert }) => {
           {formatTime(alert.receivedAt || alert.timestamp)}
         </span>
       </div>
-      <div className="mt-1 flex items-center gap-3 text-xs text-text-secondary">
+      <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-text-secondary">
         <span className={`inline-flex items-center gap-1 font-bold ${dirColor}`}>
           <DirectionIcon size={12} />
           {alert.direction || '—'}
         </span>
         <span>Exp {alert.expiry || '—'}</span>
+        {(alert.entry_price != null || alert.price != null) && Number.isFinite(Number(alert.entry_price ?? alert.price)) && (
+          <span className="font-mono text-text-primary" title="Entry price at signal time">
+            Entry {Number(alert.entry_price ?? alert.price)}
+          </span>
+        )}
         {Number.isFinite(Number(alert.confluence)) && (
           <span>Score {Number(alert.confluence).toFixed(0)}</span>
+        )}
+        {alert.ai_confirmed != null && (
+          <span className={alert.ai_confirmed ? 'text-accent-green' : 'text-text-secondary'}>
+            AI {alert.ai_confirmed ? `${Math.round((Number(alert.ai_confidence) || 0) * 100)}%` : 'off/skip'}
+          </span>
         )}
       </div>
       {alert.regime && (
@@ -189,6 +199,11 @@ const NotificationBell = () => {
                 <div className="mt-1 text-sm text-text-primary font-semibold">
                   {toast.asset} · {toast.direction || '—'} · {toast.expiry || '—'}
                 </div>
+                {(toast.entry_price != null || toast.price != null) && Number.isFinite(Number(toast.entry_price ?? toast.price)) && (
+                  <div className="mt-0.5 text-xs font-mono text-text-primary">
+                    Entry {Number(toast.entry_price ?? toast.price)}
+                  </div>
+                )}
                 {toast.regime && (
                   <div className="mt-0.5 text-xs text-text-secondary truncate">{toast.regime}</div>
                 )}

@@ -1,10 +1,22 @@
 # Active Context
 
-## Current Focus (as of 24-05-2026)
+## Current Focus (as of 24-07-2026)
+- **Platform performance + signals UX pack (2026-07-24):** ✅ Implemented in worktree.
+  1. **Grok/AI lag + voice reliability** — image default off, cheaper capture, skip FE-present indicator inject, leaner insights context, fewer retries, Insights SSE streaming, natural-voice waits for `session.updated`, provider probe cache, key aliases (`GROK`/`XAI`/`AI`).
+  2. **Multi-asset ticker streaming** — socket rooms = selected ∪ monitoring ∪ capped `payoutAssets`; stop wiping `marketData` on asset switch; live streaming dots on TickerTape.
+  3. **Local signal notifier** — TopBar `NotificationBell` + toast; Redis publish for developing + immediate; not gated on Discord.
+  4. **Warnings suppressed** — market warning Discord/local dispatch removed; only Developing + Immediate Action.
+  5. **Trading lockdown** — gateway/SSID default `127.0.0.1`, optional `QFLX_TRADING_TOKEN`, `QFLX_MAX_TRADE_AMOUNT`, `QFLX_ALLOW_REAL_TRADING=0`.
+  6. **Invalid market_data dropped** (no longer broadcast).
+  7. **`.env.example` harmonized** with GROK/ops/SSID/trading guards.
+- **Note:** `gemma-local` / `local_process.py` are deferred/not in tree. Test/data dirs may be gitignored locally — not required for this pack.
+- **Restart needed:** Gateway + Alert Dispatcher to pick up backend changes; hard-refresh Dashboard for FE.
+
+## Prior Focus (as of 24-05-2026)
 - **History Data Payload Flow and Fixes (2026-05-24):** ✅ Fully implemented and verified.
 - **Frontend changes:** Zustand store (`marketStore.js`) updated to support `num_candles` configuration in history queries and POST body payloads. Initial load in `ChartWorkspace.jsx` and force refresh logic explicitly query 100 candles.
 - **Backend changes:** Pytest unit test suite in `backend/tests/test_data_store.py` updated to use valid Unix timestamps (> 1,000,000,000).
-- **Validation:** 197/197 backend tests passing; frontend production build builds cleanly with zero errors.
+- **Validation:** Backend tests green on main tree when present; frontend production build previously verified clean.
 
 ## Prior Focus (17-05-2026)
 - **Grok 4.3 Migration (2026-05-17):** ✅ Complete — migrated retired xAI model slugs to `grok-4.3`, added `reasoning_effort` param, updated tests, committed & pushed to master.

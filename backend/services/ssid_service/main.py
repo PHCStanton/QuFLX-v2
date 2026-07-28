@@ -87,4 +87,6 @@ async def health():
 if __name__ == "__main__":
     import uvicorn
     port = int(os.getenv("QFLX_SSID_SERVICE_PORT", "8001"))
-    uvicorn.run(app, host="0.0.0.0", port=port)
+    # Localhost by default — trading credentials must not be LAN-exposed.
+    host = os.getenv("QFLX_SSID_SERVICE_HOST", "127.0.0.1").strip() or "127.0.0.1"
+    uvicorn.run(app, host=host, port=port)

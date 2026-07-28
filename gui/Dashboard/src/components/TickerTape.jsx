@@ -1,3 +1,4 @@
+import { useEffect, useState } from 'react';
 import { TrendingUp, TrendingDown, RefreshCw } from 'lucide-react';
 import { normalizeSpecificAsset as normalizeAsset } from '../utils/assetUtils';
 
@@ -12,9 +13,12 @@ const formatPct = (pct) => {
   return `${sign}${pct.toFixed(2)}%`;
 };
 
+const STREAMING_WINDOW_MS = 5000;
+
 const buildItems = (assets, quotesByAssetKey) => {
   const list = (assets || []).filter(Boolean);
   const seen = new Set();
+  const now = Date.now();
   return list.reduce((acc, label) => {
     const assetKey = normalizeAsset(label);
     if (!assetKey || seen.has(assetKey)) {
@@ -24,11 +28,19 @@ const buildItems = (assets, quotesByAssetKey) => {
     const quote = quotesByAssetKey?.[assetKey];
     const price = Number(quote?.price);
     const changePct = Number(quote?.changePct);
+    // Prefer client receive time when present; fall back to quote timestamp.
+    const lastMs = Number.isFinite(quote?.receivedAt)
+      ? quote.receivedAt
+      : (Number.isFinite(Number(quote?.timestamp))
+        ? (Number(quote.timestamp) > 1e12 ? Number(quote.timestamp) : Number(quote.timestamp) * 1000)
+        : null);
+    const isStreaming = lastMs != null && (now - lastMs) <= STREAMING_WINDOW_MS;
     acc.push({
       assetKey,
       label,
       price,
       changePct,
+      isStreaming,
     });
     return acc;
   }, []);
@@ -41,6 +53,13 @@ const TickerTape = ({
   selectedAssetLoading,
   onReloadAndSelectAsset,
 }) => {
+  // Recompute streaming dots as wall-clock advances even without new ticks.
+  const [, setNowTick] = useState(0);
+  useEffect(() => {
+    const id = setInterval(() => setNowTick((n) => n + 1), 2000);
+    return () => clearInterval(id);
+  }, []);
+
   const items = buildItems(assets, quotesByAssetKey);
 
   if (items.length === 0) {
@@ -73,6 +92,14 @@ const TickerTape = ({
               }`}
             >
               <div className="flex items-center gap-2">
+                <span
+                  className={`w-1.5 h-1.5 rounded-full flex-shrink-0 ${
+                    it.isStreaming
+                      ? 'bg-accent-green animate-pulse shadow-[0_0_6px_rgba(34,197,94,0.8)]'
+                      : 'bg-gray-600'
+                  }`}
+                  title={it.isStreaming ? 'Streaming' : 'No recent ticks'}
+                />
                 <span className={`text-[11px] font-bold ${isSelected ? 'text-accent-green' : 'text-gray-200'}`}>
                   {it.label}
                 </span>

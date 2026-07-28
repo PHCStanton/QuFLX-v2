@@ -169,6 +169,10 @@ async def start_alerts(
             alert_model = ai_settings.get("alertDispatchModel", "grok-4-fast")
             env["QFLX_ALERT_AI_MODEL"] = str(alert_model)
 
+            # Notification channel: both | discord_only | native_only
+            channel = str(alert_settings.get("notificationChannel", "both") or "both")
+            env["QFLX_ALERT_NOTIFICATION_CHANNEL"] = channel
+
             proc = subprocess.Popen(
                 cmd,
                 cwd=str(project_root),

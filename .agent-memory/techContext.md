@@ -133,6 +133,10 @@ All prefixed with `/api/v1/`:
 - **AI Integration**: All xAI calls go through `backend/services/ai/` — no direct HTTP calls from scattered modules.
 
 ## Known Warnings / Follow-ups
-- Pydantic v2 deprecation: migrate class-based `Config` to `model_config = ConfigDict(...)` incrementally.
+- Pydantic v2 deprecation: migrate `@validator` on AI routes to `@field_validator` incrementally.
 - Vite may warn that `settingsStore.js` is both statically and dynamically imported (informational only).
 - Dashboard panel gaps still pending: oscillator visibility persistence, profile JSON import, Risk Manager panel implementation, Calendar & Journal panel implementation.
+- **Local AI (`gemma-local` / `local_process.py`)**: documented historically; not present in tree — deferred.
+- **Trading safety defaults (2026-07-24):** Gateway/SSID bind `127.0.0.1`; real mode off (`QFLX_ALLOW_REAL_TRADING=0`); amount cap `QFLX_MAX_TRADE_AMOUNT=100`; optional `QFLX_TRADING_TOKEN` via `X-Trading-Token` header.
+- **AI keys:** chat accepts `GROK_API_KEY` / `XAI_API_KEY` / `AI_API_KEY`; voice relay same aliases.
+- **Socket interest vs dispatcher whitelist:** rooms = selected + monitoring + capped payout list; Redis `ticker:active` remains monitoring-only.

@@ -392,9 +392,13 @@ async def ask_ai_stream(payload: Dict[str, Any] = Body(...), request: Request = 
 
 async def _inject_backend_indicators(context: Dict[str, Any], asset: Optional[str], timeframe: Optional[str], max_ctx_kb: Optional[int] = None) -> None:
     """
-    Supplement frontend snapshots with backend-computed indicators.
-    Frontend values keep precedence when the same display key already exists.
+    Inject backend TA-Lib / TechnicalIndicatorsPipeline snapshots as the source of truth
+    for Ask AI and AI Insights entry analysis.
+
+    Frontend chart indicators remain user reference only. FE series may be present in
+    context for UI state, but backend values always overwrite the analysis payload.
     """
+    # Explicit opt-out only (e.g. Alert Dispatcher verification with pre-scanned tech).
     if context.get('skipBackendIndicators'):
         logger.info('Skipping backend indicator injection: disabled by context flag')
         return
@@ -407,19 +411,18 @@ async def _inject_backend_indicators(context: Dict[str, Any], asset: Optional[st
         )
         return
 
+    ui_mode = str(context.get('uiMode') or '').strip().lower()
+
+    # Preserve any FE snapshots only as optional reference (not used as primary analysis).
+    fe_snapshots = context.get('indicatorSnapshots') or {}
+    if not isinstance(fe_snapshots, dict):
+        fe_snapshots = {}
+
     tf_min = _parse_timeframe_to_minutes(timeframe)
     if tf_min is None:
         logger.warning('Backend indicator injection: unsupported timeframe format: %s', timeframe)
         return
 
-    existing_snapshots = context.get('indicatorSnapshots') or {}
-    if not isinstance(existing_snapshots, dict):
-        logger.warning('Backend indicator injection: indicatorSnapshots is not an object, resetting it')
-        existing_snapshots = {}
-
-    # Extract UI mode for optimization
-    ui_mode = str(context.get('uiMode') or '').strip().lower()
-    
     try:
         normalized_asset = normalize_asset(asset)
         result_df, row_count = await asyncio.to_thread(
@@ -427,11 +430,14 @@ async def _inject_backend_indicators(context: Dict[str, Any], asset: Optional[st
             normalized_asset,
             tf_min,
         )
-        # Optimize token usage by UI mode and available context size
-        tail_count = 5 if ui_mode == 'modal' else 50
-        if max_ctx_kb and max_ctx_kb <= 32 and ui_mode != 'modal':
+        # Token-aware tails: enough history for confluence without bloating modal TTFT.
+        if ui_mode == 'modal':
+            tail_count = 8
+        elif max_ctx_kb and max_ctx_kb <= 32:
             tail_count = 10
-            
+        else:
+            tail_count = 16
+
         backend_snapshots = build_indicator_snapshots(result_df, tail_count=tail_count)
         if not backend_snapshots:
             logger.warning(
@@ -441,26 +447,49 @@ async def _inject_backend_indicators(context: Dict[str, Any], asset: Optional[st
             )
             return
 
-        if ui_mode == 'modal':
-            merged_snapshots = {**existing_snapshots, **backend_snapshots}
-        else:
-            merged_snapshots = {**backend_snapshots, **existing_snapshots}
-        context['indicatorSnapshots'] = merged_snapshots
+        # Latest scalar readings — easier for models than only series tails.
+        latest_readings: Dict[str, Any] = {}
+        for name, series in backend_snapshots.items():
+            if isinstance(series, list) and series:
+                last = series[-1]
+                if isinstance(last, dict) and 'value' in last:
+                    latest_readings[name] = last['value']
+
+        # Backend is authoritative for analysis; FE series not merged on top.
+        context['indicatorSnapshots'] = backend_snapshots
+        context['backendIndicatorSnapshots'] = backend_snapshots
+        context['backendLatestReadings'] = latest_readings
+        context['indicatorSource'] = 'backend_talib_pipeline'
         context['backendDataInjected'] = True
+        context['backendIndicatorMeta'] = {
+            'asset': normalized_asset,
+            'timeframe_min': tf_min,
+            'rows': row_count,
+            'series_count': len(backend_snapshots),
+            'tail_count': tail_count,
+            'frontend_snapshots_ignored': len(fe_snapshots),
+        }
+        # Drop heavy FE duplicate series from payload if present under other keys.
+        if 'frontendIndicatorSnapshots' in context:
+            context.pop('frontendIndicatorSnapshots', None)
 
         logger.info(
-            'Injected backend indicators for %s %s: total=%d backend_added=%d frontend_kept=%d rows=%d',
+            'Injected backend TA-Lib indicators for %s %s: series=%d rows=%d ui=%s (FE snapshots ignored=%d)',
             normalized_asset,
             timeframe,
-            len(merged_snapshots),
-            len(set(backend_snapshots) - set(existing_snapshots)),
-            len(existing_snapshots),
+            len(backend_snapshots),
             row_count,
+            ui_mode or '-',
+            len(fe_snapshots),
         )
     except FileNotFoundError:
         logger.info('Backend indicator injection: no history file found for %s @ %sm', asset, tf_min)
+        context['backendDataInjected'] = False
+        context['indicatorSource'] = 'frontend_fallback_or_none'
     except Exception as exc:
         logger.warning('Failed to inject backend indicators: %s', exc, exc_info=True)
+        context['backendDataInjected'] = False
+        context['indicatorSource'] = 'frontend_fallback_or_none'
 
 
 def _parse_timeframe_to_minutes(timeframe: str) -> Optional[int]:

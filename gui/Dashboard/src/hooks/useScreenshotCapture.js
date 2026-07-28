@@ -16,13 +16,16 @@ const useScreenshotCapture = ({ rootElementId = 'quflx-chart-screenshot-root', o
     if (!container) return null;
 
     try {
+      // Cap scale to keep vision payloads small (faster Grok multimodal path).
+      const scale = Math.min(1, Number(window.devicePixelRatio) || 1);
       const canvas = await html2canvas(container, {
         backgroundColor: '#020617',
         useCORS: true,
         logging: false,
-        scale: window.devicePixelRatio || 1
+        scale,
       });
-      return canvas.toDataURL('image/png');
+      // JPEG is typically 5–10× smaller than PNG for chart screenshots.
+      return canvas.toDataURL('image/jpeg', 0.72);
     } catch (err) {
       if (onError) onError(`Screenshot capture failed: ${getErrorMessage(err)}`);
       return null;

@@ -7,7 +7,7 @@ import { EntryIcon, LevelsIcon, TopDownIcon, IndicatorsIcon } from './AnalysisIc
 import useMarketStore from '../store/marketStore';
 import useSettingsStore from '../store/settingsStore';
 import useAskAi from '../hooks/useAskAi';
-import { askAI } from '../api/aiClient';
+import { askAI, askAIStream } from '../api/aiClient';
 import { getAiImageSourceLabel, buildAiContext } from '../utils/aiContext';
 import useVoiceAgent from '../hooks/useVoiceAgent';
 import useTextToSpeech from '../utils/useTextToSpeech';
@@ -25,7 +25,7 @@ const defaultVisibleOscillators = {
 const AiInsightsPanel = () => {
   const { settings } = useSettingsStore();
   const visibleOscillators = useSettingsStore(selectVisibleOscillators) || defaultVisibleOscillators;
-  const [selectedModel, setSelectedModel] = useState(settings?.ai?.defaultModel || 'grok-4');
+  const [selectedModel, setSelectedModel] = useState(settings?.ai?.defaultModel || 'grok-4-fast');
   const providers = useAiProvidersStore((state) => state.providers);
   const providersError = useAiProvidersStore((state) => state.error);
   const refreshAiProviders = useAiProvidersStore((state) => state.refresh);
@@ -56,6 +56,7 @@ const AiInsightsPanel = () => {
 
   const { isAsking, ask } = useAskAi({
     askAI,
+    askAIStream,
     captureImage: captureChartImage,
     lastAnnotatedImage: lastAnnotatedScreenshotDataUrl,
     imageSource: settings?.ai?.imageSource,
@@ -237,7 +238,6 @@ const AiInsightsPanel = () => {
     if (analysisFilters.levels) requirements.push('- KEY LEVELS: Identify Limit/Stop order zones & Breakout levels.');
     if (analysisFilters.confluences) requirements.push('- CONFLUENCES: List matching indicators (EMA, RSI, BB, etc) confirming bias.');
     if (analysisFilters.topDown) requirements.push('- TOP-DOWN ANALYSIS: Validate HTF trend before LTF entry.');
-    if (analysisFilters.topDown) requirements.push('- TOP-DOWN ANALYSIS: Validate HTF trend before LTF entry.');
 
     if (requirements.length) {
       const prefix = prompt ? `${prompt}\n\n` : '';
@@ -249,10 +249,66 @@ const AiInsightsPanel = () => {
     appendAiMessage({ role: 'user', content: prompt, meta: { asset: selectedAsset, timeframe: selectedTimeframe } });
     setAiDraftPrompt('');
 
-    const result = await ask({ prompt, model: selectedModel });
+    // Placeholder assistant bubble for SSE streaming (same pattern as AskAiModal).
+    appendAiMessage({
+      role: 'assistant',
+      content: '',
+      meta: { asset: selectedAsset, timeframe: selectedTimeframe, streaming: true },
+    });
+
+    const result = await ask({
+      prompt,
+      model: selectedModel,
+      onChunk: (partial) => {
+        // Update the last assistant message in-place for progressive display.
+        useMarketStore.setState((state) => {
+          const messages = Array.isArray(state.aiMessages) ? [...state.aiMessages] : [];
+          for (let i = messages.length - 1; i >= 0; i -= 1) {
+            if (messages[i]?.role === 'assistant') {
+              messages[i] = {
+                ...messages[i],
+                content: String(partial || ''),
+                meta: { ...(messages[i].meta || {}), streaming: true },
+              };
+              break;
+            }
+          }
+          return { aiMessages: messages };
+        });
+      },
+    });
     if (result?.aborted) return;
-    if (!result) return;
-    appendAiMessage({ role: 'assistant', content: result.answer, meta: { asset: selectedAsset, timeframe: selectedTimeframe, provider: result.meta?.model || null } });
+    if (!result) {
+      // Remove empty streaming placeholder on failure.
+      useMarketStore.setState((state) => {
+        const messages = Array.isArray(state.aiMessages) ? [...state.aiMessages] : [];
+        const last = messages[messages.length - 1];
+        if (last?.role === 'assistant' && !String(last.content || '').trim()) {
+          messages.pop();
+        }
+        return { aiMessages: messages };
+      });
+      return;
+    }
+    useMarketStore.setState((state) => {
+      const messages = Array.isArray(state.aiMessages) ? [...state.aiMessages] : [];
+      for (let i = messages.length - 1; i >= 0; i -= 1) {
+        if (messages[i]?.role === 'assistant') {
+          messages[i] = {
+            ...messages[i],
+            content: result.answer,
+            meta: {
+              asset: selectedAsset,
+              timeframe: selectedTimeframe,
+              provider: result.meta?.model || null,
+              streaming: false,
+            },
+          };
+          break;
+        }
+      }
+      return { aiMessages: messages };
+    });
   };
 
   return (

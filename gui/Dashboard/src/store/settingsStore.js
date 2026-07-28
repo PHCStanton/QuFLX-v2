@@ -128,7 +128,7 @@ const defaultSettings = {
     responseVerbosity: 'balanced',
     autoIncludeChart: true,
     autoIncludeContext: true,
-    imageSource: 'live',
+    imageSource: 'none',
     voiceInputMode: 'off',
     voiceReadBackEnabled: false,
     voiceReadBackMode: 'browser',  // 'browser' (TTS) or 'server' (xAI natural voice)
@@ -160,10 +160,13 @@ const defaultSettings = {
     maxDrawdownPercent: 5,
   },
   alerts: {
-    enableAIConfirm: false,
+    // AI gate before Immediate Action signals (can disable for lower latency)
+    enableAIConfirm: true,
     minAIConfidence: 0.7,
     candleCount: 100,
     discordWebhookUrl: '',
+    // both | discord_only | native_only
+    notificationChannel: 'both',
     alertCooldownMinutes: 5,
     enableTickLogging: false,
     tickChunkSize: 1000,
@@ -299,6 +302,16 @@ const normalizeSettings = (settings) => {
   merged.alerts.tickChunkSize = clampNumber(merged.alerts.tickChunkSize, { min: 10, max: 10000, fallback: 1000 });
   merged.alerts.discordWebhookUrl = String(merged.alerts.discordWebhookUrl || '');
   merged.alerts.tickLoggingDir = String(merged.alerts.tickLoggingDir || 'data/ticks');
+  {
+    const ch = String(merged.alerts.notificationChannel || 'both').toLowerCase().replace(/[\s-]+/g, '_');
+    if (ch === 'discord' || ch === 'discord_only') {
+      merged.alerts.notificationChannel = 'discord_only';
+    } else if (ch === 'native' || ch === 'native_only' || ch === 'local' || ch === 'local_only') {
+      merged.alerts.notificationChannel = 'native_only';
+    } else {
+      merged.alerts.notificationChannel = 'both';
+    }
+  }
 
   return merged;
 };

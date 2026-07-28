@@ -9,7 +9,9 @@ from backend.services.strategy.indicators import TechnicalIndicatorsPipeline
 from backend.utils.asset_utils import normalize_asset
 from backend.utils.data_store import get_candle_path, timeframe_to_str
 
-_INDICATOR_CACHE_TTL_SECONDS = 5.0
+# Longer TTL avoids re-running the full pipeline on rapid Ask AI clicks.
+# Cache still invalidates when CSV mtime changes (see calculate_indicators_for_asset).
+_INDICATOR_CACHE_TTL_SECONDS = 30.0
 _INDICATOR_CACHE: Dict[Tuple[str, int, str], Tuple[float, float, pd.DataFrame, int]] = {}
 _INDICATOR_CACHE_LOCK = Lock()
 

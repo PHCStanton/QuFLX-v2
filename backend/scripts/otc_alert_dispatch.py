@@ -315,7 +315,7 @@ class AIOrchestrator:
         if self._session is None or self._session.closed:
             self._session = aiohttp.ClientSession(
                 headers={"Authorization": f"Bearer {self.api_key}"},
-                timeout=aiohttp.ClientTimeout(total=45)
+                timeout=aiohttp.ClientTimeout(total=18, connect=5)
             )
         return self._session
 
@@ -338,70 +338,46 @@ class AIOrchestrator:
 
         regime_label = context.condition.value
         direction = context.direction
-        tech = context.technicals
-        
-        # Get regime-specific prompt template
-        regime_criteria = REGIME_PROMPTS.get(regime_label, "")
-        
-        if not regime_criteria:
-            logger.warning(f"No prompt template found for regime: {regime_label}, using generic")
-            regime_criteria = """
-### Regime: Unknown
-**Required Confluences:** Check ADX, RSI, MACD, and trend alignment.
-**Volume Proxy:** ATR expansion + Large candle bodies.
-"""
-        
-        prompt = f"""
-        Analyze this {regime_label} setup for {context.asset} (OTC Binary Options, 1-minute timeframe).
-        
-        {regime_criteria}
-        
-        ### Current Market Data:
-        - Price: {context.price}
-        - Core Indicators: ADX={tech.get('adx', '---')}, RSI={tech.get('rsi', '---')}, BB_Width={tech.get('bb_width', '---')}
-        - Trend: EMA16={tech.get('ema16', '---')}, EMA89={tech.get('ema89', '---')}, Supertrend={tech.get('supertrend', '---')}
-        - Momentum: MACD_Hist={tech.get('macd_hist', '---')}, Stoch_K={tech.get('stoch_k', '---')}
-        - Volume Proxy: Body_Ratio={tech.get('body_ratio', '---')}, Large_Body={tech.get('large_body', '---')}, ATR={tech.get('atr', '---')}
-        - S/R Proximity: {tech.get('near_sr', '---')}
-        - Confluence Score: {tech.get('confluence_score', '---')}
-        
-        ### Task:
-        Evaluate if this is an "A+" setup based on the regime-specific confluences above.
-        - **A+ Setup:** ≥3 strong confluences aligned, volume proxy confirms, no conflicting signals.
-        - **Reject:** Missing key confluences, flat momentum, or price trapped in noise.
-        
-        Return JSON ONLY:
-        {{
-            "confirmed": boolean,
-            "reason": "short explanation referring to specific indicators from the regime criteria",
-            "confidence": float (0.0 to 1.0)
-        }}
-        """
-        
+        tech = context.technicals or {}
+        model = os.getenv("QFLX_ALERT_AI_MODEL", "grok-4-fast")
+
+        # Compact prompt for speed + accuracy (no long regime essay).
+        prompt = (
+            f"Binary OTC setup check for {context.asset} | regime={regime_label} | dir={direction} | entry={context.price}.\n"
+            f"Indicators: ADX={tech.get('adx', '—')} RSI={tech.get('rsi', '—')} BB_W={tech.get('bb_width', '—')} "
+            f"MACD_H={tech.get('macd_hist', '—')} StochK={tech.get('stoch_k', '—')} "
+            f"EMA16={tech.get('ema16', '—')} EMA89={tech.get('ema89', '—')} ST={tech.get('supertrend', '—')} "
+            f"nearSR={tech.get('near_sr', '—')} score={tech.get('confluence_score', '—')}.\n"
+            "Confirm only if >=3 confluences align with direction and momentum is not flat/noise. "
+            'Return JSON only: {"confirmed": true/false, "reason": "short", "confidence": 0.0-1.0}'
+        )
+
         payload = {
             "prompt": prompt,
+            "model": model,
             "context": {
                 "asset": context.asset,
                 "regime": regime_label,
                 "direction": direction,
-                "uiMode": "alert_verification",
-                "responseVerbosity": "concise"
-            }
+                "entry_price": context.price,
+                "uiMode": "modal",
+                "responseVerbosity": "concise",
+                "skipBackendIndicators": True,
+            },
         }
 
         try:
             session = await self.get_session()
             async with session.post(self.api_url, json=payload) as response:
                 if response.status != 200:
-                    logger.error(f"AI API error status={response.status}")
+                    body = await response.text()
+                    logger.error(f"AI API error status={response.status} body={body[:200]}")
                     return AIAnalysisResult(False, f"AI_API_ERROR_{response.status}", 0.0)
-                
+
                 data = await response.json()
-                text = data.get('answer', '') or data.get('content', '') or data.get('response', '')
-                
-                # Robust JSON Parsing
-                result = self._parse_json_result(text)
-                result.raw_response = text
+                answer = data.get('answer', '') or data.get('content', '') or data.get('response', '')
+                result = self._parse_json_result(answer)
+                result.raw_response = answer
                 return result
 
         except Exception as e:
@@ -794,13 +770,31 @@ class SettingsSubscriber:
                             # 1. Update AI Settings (directly on dispatcher)
                             enable_ai = alerts_cfg.get("enableAIConfirm")
                             if enable_ai is not None:
-                                self.dispatcher.enable_ai_confirm = enable_ai
-                                logger.info(f"SettingsSync: enable_ai_confirm → {enable_ai}")
+                                if isinstance(enable_ai, str):
+                                    self.dispatcher.enable_ai_confirm = enable_ai.strip().lower() in {
+                                        "1", "true", "yes", "on",
+                                    }
+                                else:
+                                    self.dispatcher.enable_ai_confirm = bool(enable_ai)
+                                logger.info(
+                                    "SettingsSync: enable_ai_confirm → %s (applies to Immediate Action for Native + Discord)",
+                                    self.dispatcher.enable_ai_confirm,
+                                )
                             
                             min_conf = alerts_cfg.get("minAIConfidence")
                             if min_conf is not None:
                                 self.dispatcher.min_ai_confidence = float(min_conf)
                                 logger.info(f"SettingsSync: min_ai_confidence → {min_conf}")
+
+                            channel = alerts_cfg.get("notificationChannel")
+                            if channel is not None:
+                                self.dispatcher.set_notification_channel(channel)
+                                logger.info(f"SettingsSync: notification_channel → {self.dispatcher.notification_channel}")
+
+                            webhook = alerts_cfg.get("discordWebhookUrl")
+                            if webhook is not None:
+                                self.dispatcher.discord.webhook_url = str(webhook or "").strip()
+                                logger.info("SettingsSync: discord webhook updated")
                             
                             # 2. Update Dispatcher Core
                             candle_count = alerts_cfg.get("candleCount")
@@ -839,6 +833,9 @@ class OTCDispatcher:
         )
         self.discord = DiscordDispatcher(
             webhook_url=os.getenv("DISCORD_WEBHOOK_URL", "")
+        )
+        self.notification_channel = self._normalize_notification_channel(
+            os.getenv("QFLX_ALERT_NOTIFICATION_CHANNEL", "both")
         )
         
         self.logger_service = TickLogger(data_dir=PROJECT_ROOT / "data" / "ticks")
@@ -890,6 +887,66 @@ class OTCDispatcher:
         if self._redis_client is None:
             self._redis_client = redis.from_url(self.redis_url, decode_responses=True)
         return self._redis_client
+
+    @staticmethod
+    def _normalize_notification_channel(value) -> str:
+        ch = str(value or "both").strip().lower().replace("-", "_").replace(" ", "_")
+        if ch in {"discord", "discord_only", "discordonly"}:
+            return "discord_only"
+        if ch in {"native", "native_only", "local", "local_only", "bell"}:
+            return "native_only"
+        return "both"
+
+    def set_notification_channel(self, value) -> None:
+        self.notification_channel = self._normalize_notification_channel(value)
+
+    def _wants_discord(self) -> bool:
+        return self.notification_channel in {"both", "discord_only"}
+
+    def _wants_native(self) -> bool:
+        return self.notification_channel in {"both", "native_only"}
+
+    def _build_alert_payload(self, ctx: AlertContext, *, alert_type: str, status: str, ai_verdict=None) -> dict:
+        conf = 0.0
+        ai_confirmed = False
+        if ai_verdict is not None:
+            ai_confirmed = bool(getattr(ai_verdict, "confirmed", False))
+            conf = float(getattr(ai_verdict, "confidence", 0.0) or 0.0)
+        elif alert_type == "developing":
+            ai_confirmed = False
+            conf = 0.0
+        return {
+            "type": alert_type,
+            "status": status,
+            "asset": ctx.asset,
+            "regime": ctx.condition.value,
+            "direction": ctx.direction,
+            "expiry": ctx.suggested_expiry,
+            "price": ctx.price,
+            "entry_price": ctx.price,
+            "confluence": ctx.technicals.get("confluence_score", 0) if ctx.technicals else 0,
+            "ai_confirmed": ai_confirmed,
+            "ai_confidence": conf,
+            "timestamp": datetime.now().isoformat(),
+        }
+
+    async def _publish_local_alert(self, alert_data: dict) -> bool:
+        """Publish signal to Redis for Gateway → Socket.IO native Bell."""
+        if not redis or not self._wants_native():
+            return False
+        try:
+            client = await self._get_redis_client()
+            await client.publish("alerts:dispatched", json.dumps(alert_data))
+            logger.info(
+                "Native alert published: %s type=%s entry=%s",
+                alert_data.get("asset"),
+                alert_data.get("type"),
+                alert_data.get("entry_price"),
+            )
+            return True
+        except Exception as e:
+            logger.error("Redis native alert publish error for %s: %s", alert_data.get("asset"), e)
+            return False
 
     async def reset_scanner(self):
         """Clears all active monitoring tasks and assets (Phase 4 #15)."""
@@ -1144,26 +1201,22 @@ class OTCDispatcher:
             suggested_expiry=result.get('suggested_expiry', '1m')
         )
 
-        # NEW: Market Warning Dispatch (Handle Neutral but informative results)
+        # Market warnings are not dispatched (Developing + Immediate Action only).
         if not result.get('is_tradeable'):
-            if 'warning' in result['technicals']:
-                warning = MarketWarning(
-                    asset=asset,
-                    warning_type=result['technicals']['warning'],
-                    message=result['technicals'].get('message', 'Market condition warning'),
-                    technicals=result['technicals'],
-                    severity="high" if result['technicals']['warning'] in ["low_volatility", "tight_range"] else "medium"
+            if isinstance(result.get('technicals'), dict) and 'warning' in result['technicals']:
+                logger.debug(
+                    "Suppressing market warning for %s (%s)",
+                    asset,
+                    result['technicals'].get('warning'),
                 )
-                await self.discord.send_market_warning(warning)
             return
 
-        # DEVELOPING SIGNAL: Early warning — confluences building but not fully confirmed.
-        # Fire an amber Discord alert, apply a shorter cooldown, then return.
-        # No AI confirmation step for developing signals (saves quota, intentional design).
+        # DEVELOPING — no AI step (latency/cost). Honor notification channel.
         if result.get('status') == 'DEVELOPING':
-            logger.info(f"Developing Setup: {asset} -> {ctx.condition.value} ({ctx.direction} {ctx.suggested_expiry}) Score:{result.get('confluence_score')}")
+            logger.info(
+                f"Developing Setup: {asset} -> {ctx.condition.value} ({ctx.direction} {ctx.suggested_expiry}) Score:{result.get('confluence_score')}"
+            )
             now = datetime.now().timestamp()
-            # Use a shorter cooldown for developing alerts (half the normal cooldown)
             developing_cooldown = self.COOLDOWN_SECONDS / 2
             last_dev_key = f"{asset}:developing"
             last_dev = self.cooldowns.get(last_dev_key, 0)
@@ -1171,7 +1224,10 @@ class OTCDispatcher:
                 logger.info(f"Skipping Developing (Cooldown): {asset} (Wait {int(developing_cooldown - (now - last_dev))}s)")
                 return
             self.cooldowns[last_dev_key] = now
-            await self.discord.send_developing_alert(ctx)
+            payload = self._build_alert_payload(ctx, alert_type="developing", status="DEVELOPING")
+            await self._publish_local_alert(payload)
+            if self._wants_discord():
+                await self.discord.send_developing_alert(ctx)
             return
 
         logger.info(f"Condition Met: {asset} -> {ctx.condition.value} ({ctx.direction} {ctx.suggested_expiry})")
@@ -1200,14 +1256,12 @@ class OTCDispatcher:
                     "price": ctx.price,
                     "time": now
                 }
-                return # Wait for next scan
+                return
             else:
-                # Secondary scan: Check follow-through
                 pending = self.pending_breakouts.pop(asset)
                 if ctx.condition != pending['condition']:
                     logger.info(f"Breakout Invalidated (Condition changed): {asset}")
                     return
-                # Check follow-through direction
                 if ctx.condition == MarketCondition.BREAKOUT_UP and ctx.price < pending['price']:
                     logger.info(f"Breakout Fakeout (No follow-through): {asset}")
                     return
@@ -1216,66 +1270,62 @@ class OTCDispatcher:
                     return
                 logger.info(f"Breakout Confirmed: {asset}")
 
-        # AI Check
+        # AI Confirmation (optional — Settings → Enable AI Confirmation)
         try:
             if self.enable_ai_confirm and not self.test_mode:
-                # NEW: Higher confidence for ranging trades (R9)
                 active_min_confidence = self.min_ai_confidence
                 if ctx.condition in [MarketCondition.RANGING_OVERBOUGHT, MarketCondition.RANGING_OVERSOLD]:
-                    active_min_confidence = 0.85 
+                    active_min_confidence = max(active_min_confidence, 0.85)
                     logger.info(f"Ranging Market Detected: Raising AI confidence threshold to {active_min_confidence}")
 
                 ai_verdict = await self.ai.verify_setup(ctx)
-                # Filter by Confidence
+                if not ai_verdict.confirmed:
+                    logger.info(f"AI Rejected {asset}: {ai_verdict.reason}")
+                    return
                 if ai_verdict.confidence < active_min_confidence:
-                    logger.info(f"AI low confidence for {asset} ({ai_verdict.confidence:.2f} < {active_min_confidence}). Skipping.")
+                    logger.info(
+                        f"AI low confidence for {asset} ({ai_verdict.confidence:.2f} < {active_min_confidence}). Skipping."
+                    )
                     return
             else:
                 ai_verdict = AIAnalysisResult(True, "AI Confirmation Disabled (Force Pass)", 1.0)
         except Exception as e:
             logger.error(f"AI Check Failed for {asset}: {e}")
             return
-        
-        
-        if ai_verdict.confirmed:
-            # Update cooldowns
-            self.cooldowns[asset] = now
-            for group, assets in self.correlation_groups.items():
-                if asset.upper().replace("_", "") in assets:
-                    self.group_last_alert[group] = now
-                    
-            # 1. Dispatch to Discord
-            discord_ok = await self.discord.send_alert(ctx, ai_verdict)
-            
-            if not discord_ok:
-                logger.warning(f"⚠️ Discord delivery FAILED for {asset} — alert not journaled or published")
-                return
-            
-            logger.info(f"✅ Alert dispatched to Discord: {asset}")
-            
-            # 2. Publish to Redis for In-App Feed (R5)
-            if redis:
-                try:
-                    client = await self._get_redis_client()
-                    alert_data = {
-                        "asset": ctx.asset,
-                        "regime": ctx.condition.value,
-                        "direction": ctx.direction,
-                        "expiry": ctx.suggested_expiry,
-                        "price": ctx.price,
-                        "confluence": ctx.technicals.get('confluence_score', 0),
-                        "ai_confirmed": ai_verdict.confirmed,
-                        "ai_confidence": ai_verdict.confidence,
-                        "timestamp": datetime.now().isoformat()
-                    }
-                    await client.publish("alerts:dispatched", json.dumps(alert_data))
-                except Exception as e:
-                    logger.error(f"❌ Redis alert publish error for {asset}: {e}")
 
-            # 3. Log to Journal (R3) - Only if Discord delivery succeeded
+        # Dispatch Immediate Action
+        self.cooldowns[asset] = now
+        for group, assets in self.correlation_groups.items():
+            if asset.upper().replace("_", "") in assets:
+                self.group_last_alert[group] = now
+
+        alert_data = self._build_alert_payload(
+            ctx,
+            alert_type="immediate_action",
+            status="CONFIRMED",
+            ai_verdict=ai_verdict,
+        )
+
+        native_ok = await self._publish_local_alert(alert_data)
+        discord_ok = False
+        if self._wants_discord():
+            discord_ok = await self.discord.send_alert(ctx, ai_verdict)
+            if discord_ok:
+                logger.info(f"✅ Alert dispatched to Discord: {asset} entry={ctx.price}")
+            else:
+                logger.warning(f"⚠️ Discord delivery FAILED for {asset}")
+
+        if not native_ok and not discord_ok and self._wants_native():
+            logger.warning(f"⚠️ No notification channel delivered for {asset}")
+        elif not native_ok and not discord_ok and self._wants_discord():
+            logger.warning(f"⚠️ Discord-only mode and delivery failed for {asset} — not journaled")
+            return
+
+        # Journal whenever at least one channel succeeded (or native_only with publish)
+        if native_ok or discord_ok or (self._wants_native() and not redis):
             await self.log_alert(ctx, ai_verdict)
         else:
-            logger.info(f"AI Rejected {asset}: {ai_verdict.reason}")
+            logger.info(f"AI Rejected or undelivered skip journal for {asset}")
 
     def _write_alert_csv(self, log_file: Path, file_exists: bool, context: AlertContext, ai_result: AIAnalysisResult):
         """Sync helper to write alert to CSV (called via asyncio.to_thread)."""

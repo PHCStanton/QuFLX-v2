@@ -283,7 +283,8 @@ async def _process_redis_message(channel: str, data: str) -> None:
     try:
         if channel == "market_data":
             if not validate_market_data(parsed_data):
-                logger.warning("Invalid market_data contract: %s", parsed_data)
+                logger.warning("Invalid market_data contract dropped: %s", parsed_data)
+                return
             if 'asset' in parsed_data:
                 asset = parsed_data['asset']
                 system_state["last_tick_ts"] = parsed_data.get('timestamp', 0)
@@ -367,7 +368,8 @@ if __name__ == "__main__":
     import argparse
     import uvicorn
     parser = argparse.ArgumentParser(description='Run QuFLX v2 API Gateway')
-    parser.add_argument('--host', default=os.getenv('QFLX_GATEWAY_HOST', '0.0.0.0'))
+    # Default localhost-only bind for trading/AI safety; set QFLX_GATEWAY_HOST=0.0.0.0 only when intentional.
+    parser.add_argument('--host', default=os.getenv('QFLX_GATEWAY_HOST', '127.0.0.1'))
     parser.add_argument('--port', type=int, default=int(os.getenv('QFLX_GATEWAY_PORT', '8000')))
     parser.add_argument('--reload', action='store_true', default=str(os.getenv('QFLX_GATEWAY_RELOAD', '1')).strip() in {'1', 'true', 'True', 'yes', 'YES'})
     parser.add_argument('--log-level', default=os.getenv('QFLX_LOG_LEVEL', 'INFO'))

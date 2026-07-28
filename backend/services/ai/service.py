@@ -36,7 +36,14 @@ class AIService:
 
     def __init__(self, spec: ProviderSpec) -> None:
         self.spec = spec
-        self.api_key = os.getenv(spec.api_key_env) if spec.api_key_env else None
+        # Accept common aliases so voice/chat share the same key setup.
+        self.api_key = None
+        if spec.api_key_env:
+            for env_name in (spec.api_key_env, "GROK_API_KEY", "XAI_API_KEY", "AI_API_KEY"):
+                value = os.getenv(env_name)
+                if value and str(value).strip():
+                    self.api_key = str(value).strip()
+                    break
         
         # Load timeout configuration
         try:
@@ -105,24 +112,23 @@ class AIService:
                 retryable=False
             )
 
+        # Cap retries tightly: a full 30–75s timeout × 3 felt multi-minute laggy.
+        # Retry only brief network blips / 429 with short backoff — never stack timeouts.
         async for attempt in AsyncRetrying(
-            stop=stop_after_attempt(3),
-            wait=wait_exponential(multiplier=1, min=1, max=10),
-            retry=retry_if_exception_type((httpx.TimeoutException, httpx.RequestError)),
+            stop=stop_after_attempt(2),
+            wait=wait_exponential(multiplier=0.5, min=0.5, max=2),
+            retry=retry_if_exception_type((httpx.RequestError, httpx.HTTPStatusError)),
             reraise=True,
         ):
             with attempt:
                 response = await self._client.post(url, **kwargs)
-                if response.status_code in {429, 500, 502, 503, 504}:
-                    try:
-                        response.raise_for_status()
-                    except httpx.HTTPStatusError as exc:
-                        logger.warning(
-                            "Transient provider error status=%s — retrying (attempt %s)",
-                            response.status_code,
-                            attempt.retry_state.attempt_number,
-                        )
-                        raise exc
+                if response.status_code == 429 or response.status_code >= 500:
+                    logger.warning(
+                        "Transient provider error status=%s — retrying (attempt %s)",
+                        response.status_code,
+                        attempt.retry_state.attempt_number,
+                    )
+                    response.raise_for_status()
                 return response
 
     def _prepare_chat_request(
@@ -144,25 +150,40 @@ class AIService:
         has_format_constraints = bool(re.search(r'\b(output\s*format|indicators\s*used|rating\s*:\s*\w|expiry\s*:)\b', prompt_text, flags=re.IGNORECASE))
         has_custom_instructions = context and bool(str(context.get('customInstructions') or '').strip())
 
-        is_complex_request = has_custom_instructions or has_format_constraints or prompt_len >= 500 or bool(image)
+        # Image alone no longer forces the slow path — vision still needs headroom
+        # but modal/quick asks should stay on the fast timeout budget when possible.
+        is_complex_request = (
+            has_custom_instructions
+            or has_format_constraints
+            or prompt_len >= 500
+            or (bool(image) and (ui_mode == 'insights' or prompt_len >= 200))
+        )
         timeout_seconds = self.timeout_seconds_slow if is_complex_request else self.timeout_seconds_fast
+        if bool(image) and not is_complex_request:
+            # Modest bump for multimodal without full 75s budget.
+            timeout_seconds = max(timeout_seconds, min(self.timeout_seconds_slow, 45.0))
 
         system_content = (
             "You are QuFLX AI, a precision binary options OTC trading assistant.\n\n"
             "CORE RULES:\n"
-            "- Use ONLY the provided TradingContext (ticks, candles, indicators).\n"
+            "- Use ONLY the provided TradingContext.\n"
+            "- PRIMARY analysis source: backendIndicatorSnapshots / backendLatestReadings / "
+            "indicatorSnapshots when indicatorSource is backend_talib_pipeline "
+            "(server-side TA-Lib / TechnicalIndicatorsPipeline). Prefer these over any chart UI notes.\n"
+            "- chartActiveIndicators is optional UI state only (what the user has toggled on the chart) — "
+            "NOT a substitute for backend readings.\n"
             "- DO NOT use external sources, search, or recall cached prices.\n"
-            "- If data is insufficient, state so clearly — never guess.\n"
+            "- If backend indicators are missing or insufficient, state so clearly — never invent values.\n"
             "- All decisions are CALL or PUT with expiry: 15s/30s/1m/3m/5m.\n\n"
-            "INDICATOR PRIORITY (for confluence):\n"
+            "INDICATOR PRIORITY (for confluence, from backend series):\n"
             "1. ADX > 25 = trending (weight direction with +DI/-DI)\n"
             "2. SuperTrend direction confirms trend bias\n"
             "3. RSI extremes (<30 oversold, >70 overbought) for reversals\n"
             "4. MACD histogram momentum (rising = bullish, falling = bearish)\n"
-            "5. BB %B position (>1 = overbought breakout, <0 = oversold breakout)\n"
+            "5. BB width / band position for squeeze vs expansion\n"
             "6. Support/Resistance proximity + freshness for entry timing\n"
             "- Require 3+ confluent signals before recommending entry.\n"
-            "- Always state confidence (High/Medium/Low) and invalidation level."
+            "- Always state confidence and invalidation level."
         )
 
         session_directives = []
@@ -188,6 +209,45 @@ class AIService:
         if context:
             dump_ctx = dict(context)
             dump_ctx.pop('customInstructions', None)
+            dump_ctx.pop('skipBackendIndicators', None)
+            dump_ctx.pop('backendDataInjected', None)
+
+            # Hard caps — preserve backend latest readings; trim long series tails.
+            def _trim_snap_map(snaps: Any, max_keys: int, tail: int) -> Any:
+                if not isinstance(snaps, dict):
+                    return snaps
+                trimmed = {}
+                for k, series in list(snaps.items())[:max_keys]:
+                    if isinstance(series, list):
+                        trimmed[k] = series[-tail:]
+                    else:
+                        trimmed[k] = series
+                return trimmed
+
+            if ui_mode == 'modal':
+                ticks = dump_ctx.get('recentTicks')
+                if isinstance(ticks, list):
+                    dump_ctx['recentTicks'] = ticks[-5:]
+                candles = dump_ctx.get('recentCandles')
+                if isinstance(candles, list):
+                    dump_ctx['recentCandles'] = candles[-8:]
+                dump_ctx['indicatorSnapshots'] = _trim_snap_map(dump_ctx.get('indicatorSnapshots'), 20, 5)
+                dump_ctx['backendIndicatorSnapshots'] = _trim_snap_map(
+                    dump_ctx.get('backendIndicatorSnapshots'), 20, 5
+                )
+            else:
+                ticks = dump_ctx.get('recentTicks')
+                if isinstance(ticks, list) and len(ticks) > 12:
+                    dump_ctx['recentTicks'] = ticks[-12:]
+                candles = dump_ctx.get('recentCandles')
+                if isinstance(candles, list) and len(candles) > 40:
+                    dump_ctx['recentCandles'] = candles[-40:]
+                dump_ctx['indicatorSnapshots'] = _trim_snap_map(dump_ctx.get('indicatorSnapshots'), 30, 12)
+                dump_ctx['backendIndicatorSnapshots'] = _trim_snap_map(
+                    dump_ctx.get('backendIndicatorSnapshots'), 30, 12
+                )
+            # Prefer keeping backendLatestReadings fully — compact and high signal.
+
             context_json = json.dumps(dump_ctx, separators=(',', ':'), sort_keys=True)
             dynamic_parts.append(f"TRADING_CONTEXT:\n{context_json}")
 
@@ -207,13 +267,13 @@ class AIService:
             {"role": "user", "content": user_content}
         ]
 
-        max_tokens: int = 500
+        max_tokens: int = 450
         if verbosity == 'concise':
-            max_tokens = 250
+            max_tokens = 220
         elif verbosity == 'detailed':
-            max_tokens = 900
+            max_tokens = 700
         if ui_mode == 'modal':
-            max_tokens = min(max_tokens, 300)
+            max_tokens = min(max_tokens, 220)
 
         reasoning_effort = getattr(self.spec, "reasoning_effort", None)
         payload: Dict[str, Any] = {
@@ -404,7 +464,7 @@ class AIService:
                 code='timeout',
                 user_message='AI provider timed out.',
                 status_code=504,
-                retryable=False,
+                retryable=True,
             )
 
         except httpx.RequestError as exc:
@@ -413,7 +473,7 @@ class AIService:
                 code='provider_unreachable',
                 user_message='AI provider is unreachable.',
                 status_code=502,
-                retryable=False,
+                retryable=True,
             )
 
         except Exception:

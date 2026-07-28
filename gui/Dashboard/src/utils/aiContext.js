@@ -133,10 +133,11 @@ const getContextWindowSizes = (uiMode) => {
     };
   }
 
+  // Insights/default: keep context lean for lower TTFT and token cost.
   return {
-    tickKeep: 20,
-    candleKeep: 100,
-    snapshotKeep: 50,
+    tickKeep: 12,
+    candleKeep: 40,
+    snapshotKeep: 12,
   };
 };
 
@@ -213,23 +214,35 @@ export const buildAiContext = ({
     snapshotKeep,
   });
 
+  // FE chart indicators are for user reference only. Gateway injects backend
+  // TA-Lib / TechnicalIndicatorsPipeline as the analysis source of truth.
+  // We still send a light list of which overlays the user has enabled on-chart.
+  const chartActiveIndicators = Array.isArray(activeIndicators)
+    ? activeIndicators
+        .filter((ind) => {
+          if (ind.suspended) return false;
+          let type = ind.value || ind.type || '';
+          if (type === 'macd_histogram') type = 'macd';
+          if (ind.kind === 'oscillator' && visibleOscs[type] === false) return false;
+          return true;
+        })
+        .map((i) => i.name)
+    : [];
+
   return {
     asset: selectedAsset,
     timeframe: selectedTimeframe,
+    uiMode,
     currentPrice: recentTicks[recentTicks.length - 1]?.price,
-    activeIndicators: Array.isArray(activeIndicators)
-      ? activeIndicators
-          .filter((ind) => {
-            if (ind.suspended) return false;
-            let type = ind.value || ind.type || '';
-            if (type === 'macd_histogram') type = 'macd';
-            if (ind.kind === 'oscillator' && visibleOscs[type] === false) return false;
-            return true;
-          })
-          .map((i) => i.name)
-      : [],
+    // Chart UI state only (not used as numeric analysis source).
+    chartActiveIndicators,
     recentTicks,
     recentCandles,
-    indicatorSnapshots,
+    // Do NOT send FE indicator series as analysis input — backend overwrites.
+    // Keep empty object so older servers still accept the field shape.
+    indicatorSnapshots: {},
+    // Explicit: gateway must run backend pipeline for entry analysis.
+    skipBackendIndicators: false,
+    preferBackendIndicators: true,
   };
 };
