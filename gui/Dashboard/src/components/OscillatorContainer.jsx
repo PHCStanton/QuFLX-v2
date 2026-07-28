@@ -2,6 +2,38 @@ import { useEffect, useRef } from 'react';
 import { createChart, LineSeries, HistogramSeries, LineStyle } from 'lightweight-charts';
 import { prepareChartData } from '../utils/chartData';
 
+// Known oscillator type keys — never use badge `value` (e.g. "14", "12,26,9") as type.
+const KNOWN_OSCILLATOR_TYPES = [
+  'rsi', 'macd', 'macd_histogram', 'adx', 'stoch', 'cci', 'demarker',
+  'atr', 'stc', 'williams_r', 'roc',
+];
+
+/**
+ * Resolve canonical oscillator type for multi-series rendering.
+ * Priority: ind.type → id prefix → ind.key → never badge value.
+ */
+const resolveOscillatorType = (ind) => {
+  if (ind?.type && typeof ind.type === 'string') return ind.type;
+  if (typeof ind?.id === 'string') {
+    const match = KNOWN_OSCILLATOR_TYPES.find((t) => ind.id.startsWith(`${t}-`));
+    if (match) return match;
+  }
+  if (typeof ind?.key === 'string' && ind.key) {
+    // key may be series column e.g. rsi_14 → rsi
+    if (ind.key.startsWith('rsi')) return 'rsi';
+    if (ind.key.startsWith('macd')) return 'macd_histogram';
+    if (ind.key.startsWith('stoch')) return 'stoch';
+    if (ind.key.startsWith('atr')) return 'atr';
+    if (ind.key === 'schaff_tc' || ind.key === 'stc') return 'stc';
+    return ind.key;
+  }
+  // Last resort: only accept value if it is a known type key (not a badge)
+  if (typeof ind?.value === 'string' && KNOWN_OSCILLATOR_TYPES.includes(ind.value)) {
+    return ind.value;
+  }
+  return '';
+};
+
 const OscillatorContainer = ({
   mainChart,
   selectedAsset,
@@ -93,7 +125,7 @@ const OscillatorContainer = ({
     const newSeriesMap = {};
 
     oscillatorIndicators.forEach((ind) => {
-      const type = ind.value || ind.type || '';
+      const type = resolveOscillatorType(ind);
       const scaleId = ind.id; // Each indicator gets its own priceScaleId for auto-scaling overlay
       const baseColor = ind.options?.color || ind.color || '#a78bfa';
 
@@ -198,12 +230,20 @@ const OscillatorContainer = ({
     const key = selectedAsset && selectedTimeframe ? `${selectedAsset}|${selectedTimeframe}` : null;
     const seriesForKey = key && indicatorSeries ? indicatorSeries[key] : null;
 
-    if (!seriesForKey) return;
+    // Clear painted data when series missing (asset/TF switch) — prevent stale lines.
+    if (!seriesForKey) {
+      Object.values(seriesRefsMap.current).forEach((group) => {
+        Object.values(group || {}).forEach((s) => {
+          try { s.setData([]); } catch (_) { /* ignore */ }
+        });
+      });
+      return;
+    }
 
     try {
       let maxPoints = [];
       oscillatorIndicators.forEach((ind) => {
-        const type = ind.value || ind.type || '';
+        const type = resolveOscillatorType(ind);
         const group = seriesRefsMap.current[ind.id];
         if (!group) return;
 

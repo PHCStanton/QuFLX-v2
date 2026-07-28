@@ -106,7 +106,9 @@ const useChartWorkspaceIndicators = ({
 
   const onNewCandle = useCallback(
     async (candle) => {
-      if (health !== 'streaming') {
+      // Allow indicator refresh while stream is healthy or merely "slow".
+      // Hard-gating on 'streaming' only froze overlays during brief OTC quiet gaps.
+      if (health === 'idle' || health === 'offline' || health === 'error') {
         return;
       }
 
