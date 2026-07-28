@@ -60,6 +60,14 @@ def calculate_indicators_for_asset(
                 return cached[2], cached[3]
 
     df = pd.read_csv(csv_path)
+    df.columns = [str(col).lower() for col in df.columns]
+
+    # Ensure chronological order and unique timestamps before any append/pipeline work.
+    # Out-of-order or duplicate bars produce garbage multi-period indicators (RSI/MACD/etc).
+    if not df.empty and "timestamp" in df.columns:
+        df = df.sort_values("timestamp", kind="mergesort")
+        df = df.drop_duplicates(subset=["timestamp"], keep="last")
+        df = df.reset_index(drop=True)
 
     if current_candle:
         if not isinstance(current_candle, dict):
@@ -95,11 +103,14 @@ def calculate_indicators_for_asset(
                 df.loc[df.index[-1], key] = value
         else:
             df = pd.concat([df, pd.DataFrame([new_row])], ignore_index=True)
+            # Re-sort/dedupe if the live candle arrived out of order.
+            df = df.sort_values("timestamp", kind="mergesort")
+            df = df.drop_duplicates(subset=["timestamp"], keep="last")
+            df = df.reset_index(drop=True)
 
     if df.empty:
         raise ValueError(f"History file is empty: {csv_path}")
 
-    df.columns = [str(col).lower() for col in df.columns]
     pipeline = TechnicalIndicatorsPipeline(config={"indicator_params": pipeline_params or {}})
     result_df = pipeline.calculate_indicators(
         df,

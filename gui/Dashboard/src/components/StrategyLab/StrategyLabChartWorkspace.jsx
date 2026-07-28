@@ -200,6 +200,14 @@ const StrategyLabChartWorkspace = () => {
               if (!val) return;
               const meta = indicatorOptions.find((o) => o.value === val);
               if (!meta) return;
+              // Dedupe by type/key (store also guards); badge value is not identity.
+              const alreadyActive = (activeIndicators || []).some(
+                (ind) => (ind.type || ind.key) === val || ind.key === meta.key
+              );
+              if (alreadyActive) {
+                e.target.value = '';
+                return;
+              }
               const id = `${val}-${Date.now()}`;
               const value =
                 meta.displayValue ||

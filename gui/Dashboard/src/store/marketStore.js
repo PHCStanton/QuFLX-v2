@@ -105,11 +105,14 @@ const createUiSlice = (set) => ({
     set({ activeIndicators: Array.isArray(indicators) ? indicators : [] }),
   addIndicator: (indicator) =>
     set((state) => {
-      // Prevent adding a duplicate indicator of the same type (value).
-      // The system maps each indicator type to a fixed backend series column,
-      // so two instances of the same type would always show identical data.
+      // Prevent adding a duplicate of the same indicator identity.
+      // Prefer type/key (canonical IDs); never compare badge `value` (e.g. "14", "12,26,9")
+      // which changes when the user edits params and is not unique across types.
+      const identityOf = (ind) => ind?.type || ind?.key || '';
+      const nextId = identityOf(indicator);
+      if (!nextId) return state;
       const alreadyExists = state.activeIndicators.some(
-        (ind) => ind.value === indicator.value
+        (ind) => identityOf(ind) === nextId
       );
       if (alreadyExists) return state; // no-op — caller should show a toast if needed
       return { activeIndicators: [...state.activeIndicators, indicator] };
@@ -346,7 +349,15 @@ const createMarketSlice = (set, get) => ({
   selectedTimeframe: '1m',
   setSelectedTimeframe: async (timeframe) => {
     const prev = get().selectedTimeframe;
-    set({ selectedTimeframe: timeframe, marketData: {}, lastError: null });
+    // Clear indicator overlays on TF switch so charts never paint stale
+    // series from the previous timeframe while the new history loads.
+    set({
+      selectedTimeframe: timeframe,
+      marketData: {},
+      indicatorSeries: {},
+      indicatorStatus: {},
+      lastError: null,
+    });
 
     try {
       const response = await fetch(`${getApiBaseUrl()}/api/v1/timeframe/select-timeframe`, {
@@ -441,6 +452,9 @@ const createMarketSlice = (set, get) => ({
       ? updater(state.indicatorSeries)
       : updater
   })),
+  // Monotonic generation so out-of-order loadIndicators responses are ignored.
+  _indicatorLoadGen: 0,
+  _indicatorAbortController: null,
   loadIndicators: async ({ asset, timeframe, indicators, params, currentCandle }) => {
     if (!asset || !timeframe || !Array.isArray(indicators) || indicators.length === 0) {
       return;
@@ -468,12 +482,21 @@ const createMarketSlice = (set, get) => ({
 
     const key = `${asset}|${timeframe}`;
 
-    set((state) => ({
+    // Abort any in-flight request and bump generation so stale responses cannot write.
+    const prevController = get()._indicatorAbortController;
+    if (prevController) {
+      try { prevController.abort(); } catch (_) { /* ignore */ }
+    }
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const gen = (get()._indicatorLoadGen || 0) + 1;
+    set({
+      _indicatorLoadGen: gen,
+      _indicatorAbortController: controller,
       indicatorStatus: {
-        ...state.indicatorStatus,
-        [key]: 'loading'
-      }
-    }));
+        ...get().indicatorStatus,
+        [key]: 'loading',
+      },
+    });
 
     try {
       const payload = {
@@ -487,11 +510,17 @@ const createMarketSlice = (set, get) => ({
         payload.params = params;
       }
 
-      const res = await fetch(`${getApiBaseUrl()}/api/v1/indicators`, {
+      const fetchOpts = {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload)
-      });
+        body: JSON.stringify(payload),
+      };
+      if (controller) fetchOpts.signal = controller.signal;
+
+      const res = await fetch(`${getApiBaseUrl()}/api/v1/indicators`, fetchOpts);
+
+      // Stale generation — a newer loadIndicators started while we were awaiting.
+      if (get()._indicatorLoadGen !== gen) return;
 
       if (!res.ok) {
         const errorData = await res.json().catch(() => ({}));
@@ -513,6 +542,8 @@ const createMarketSlice = (set, get) => ({
 
       const data = await res.json();
 
+      if (get()._indicatorLoadGen !== gen) return;
+
       // The backend returns series in data.series if using **data unpacking, 
       // or in data.data.series if returned as a nested object.
       // Based on gateway/routes/indicators.py, it should be top-level.
@@ -529,6 +560,9 @@ const createMarketSlice = (set, get) => ({
         }
       }));
     } catch (err) {
+      // Aborted on purpose (newer request) — not an error.
+      if (err?.name === 'AbortError') return;
+      if (get()._indicatorLoadGen !== gen) return;
       console.error('Failed to load indicators:', err);
       set((state) => ({
         indicatorStatus: {

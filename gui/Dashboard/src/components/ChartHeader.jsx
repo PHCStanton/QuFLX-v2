@@ -137,8 +137,10 @@ const ChartHeader = ({
             onChange={(val) => {
               const meta = indicatorOptions.find((o) => o.value === val);
               if (!meta) return;
-              // Guard: prevent duplicate indicator types
-              const alreadyActive = (activeIndicators || []).some((ind) => ind.value === val);
+              // Guard: prevent duplicate indicator types (compare type/key, not badge value)
+              const alreadyActive = (activeIndicators || []).some(
+                (ind) => (ind.type || ind.key) === val || ind.key === meta.key
+              );
               if (alreadyActive) {
                 showDuplicateMsg(meta.label);
                 return;
