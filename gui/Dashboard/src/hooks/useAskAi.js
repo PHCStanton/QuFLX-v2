@@ -55,7 +55,7 @@ const useAskAi = ({
     abort();
   }, [abort]);
 
-  const ask = useCallback(async ({ prompt, model, imageSourceOverride, forceImageDataUrl, onChunk } = {}) => {
+  const ask = useCallback(async ({ prompt, model, imageSourceOverride, forceImageDataUrl, onChunk, context: contextOverride } = {}) => {
     const shrinkContext = ({ context, level }) => {
       if (!context || typeof context !== 'object') return context;
       const next = { ...context };
@@ -105,6 +105,15 @@ const useAskAi = ({
     }
     if (customInstructions) {
       context.customInstructions = String(customInstructions);
+    }
+
+    // Merge caller overrides (e.g. Ask AI Modal HTF Entry → includeHigherTimeframes).
+    if (contextOverride && typeof contextOverride === 'object') {
+      Object.entries(contextOverride).forEach(([key, value]) => {
+        if (value === undefined) return;
+        if (key === 'customInstructions' && !value) return;
+        context[key] = value;
+      });
     }
 
     const trimmedPrompt = prompt.trim();

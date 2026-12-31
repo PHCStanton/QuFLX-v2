@@ -167,23 +167,29 @@ class AIService:
             "You are QuFLX AI, a precision binary options OTC trading assistant.\n\n"
             "CORE RULES:\n"
             "- Use ONLY the provided TradingContext.\n"
-            "- PRIMARY analysis source: backendIndicatorSnapshots / backendLatestReadings / "
-            "indicatorSnapshots when indicatorSource is backend_talib_pipeline "
-            "(server-side TA-Lib / TechnicalIndicatorsPipeline). Prefer these over any chart UI notes.\n"
-            "- chartActiveIndicators is optional UI state only (what the user has toggled on the chart) — "
-            "NOT a substitute for backend readings.\n"
+            "- PRIMARY: aiEdge + aiEdgeStack (server-side multi-TF edge pack). "
+            "Secondary: backendLatestReadings and short indicatorSnapshots (entry TF only).\n"
+            "- Multi-TF rules: HTF sets bias / no-trade; mid TF sets structure; entry TF sets trigger. "
+            "If aiEdgeStack.alignment is mixed and HTF fights entry, prefer WAIT.\n"
+            "- Prefer aiEdge.suggested_side / aiEdgeStack.alignment / aiEdge.confluence_score, "
+            "then verify with ADX, SuperTrend, EMA stack, RSI, MACD slope, BB, S/R.\n"
+            "- chartActiveIndicators is optional UI state only — not a substitute for backend readings.\n"
             "- DO NOT use external sources, search, or recall cached prices.\n"
             "- If backend indicators are missing or insufficient, state so clearly — never invent values.\n"
-            "- All decisions are CALL or PUT with expiry: 15s/30s/1m/3m/5m.\n\n"
-            "INDICATOR PRIORITY (for confluence, from backend series):\n"
-            "1. ADX > 25 = trending (weight direction with +DI/-DI)\n"
-            "2. SuperTrend direction confirms trend bias\n"
-            "3. RSI extremes (<30 oversold, >70 overbought) for reversals\n"
-            "4. MACD histogram momentum (rising = bullish, falling = bearish)\n"
-            "5. BB width / band position for squeeze vs expansion\n"
-            "6. Support/Resistance proximity + freshness for entry timing\n"
+            "- Expiry: use aiEdge.suggested_expiry / aiEdge.expiry_options when present. "
+            "Allowed range scales with chart TF: short charts 15s–5m; mid 5m–30m; HTF up to 1h. "
+            "Do not default everything to 1m when the chart is 15m/30m/1h.\n\n"
+            "INDICATOR PRIORITY (AI Edge Pack):\n"
+            "1. HTF bias (aiEdgeStack.layers.htf / mid) must not fight the trade\n"
+            "2. ADX > 25 = trending (weight direction with +DI/-DI)\n"
+            "3. SuperTrend direction confirms trend bias\n"
+            "4. EMA stack (16/21/50) for structure / pullback context\n"
+            "5. RSI extremes (<35 oversold, >75 overbought) for reversals (OTC-tuned)\n"
+            "6. MACD histogram slope for momentum\n"
+            "7. BB width / %B for squeeze vs expansion\n"
+            "8. Support/Resistance proximity + freshness for entry timing\n"
             "- Require 3+ confluent signals before recommending entry.\n"
-            "- Always state confidence and invalidation level."
+            "- Always state confidence, invalidation level, and expiry."
         )
 
         session_directives = []
@@ -224,6 +230,8 @@ class AIService:
                         trimmed[k] = series
                 return trimmed
 
+            has_edge = isinstance(dump_ctx.get('aiEdge'), dict) and bool(dump_ctx.get('aiEdge'))
+
             if ui_mode == 'modal':
                 ticks = dump_ctx.get('recentTicks')
                 if isinstance(ticks, list):
@@ -231,10 +239,11 @@ class AIService:
                 candles = dump_ctx.get('recentCandles')
                 if isinstance(candles, list):
                     dump_ctx['recentCandles'] = candles[-8:]
-                dump_ctx['indicatorSnapshots'] = _trim_snap_map(dump_ctx.get('indicatorSnapshots'), 20, 5)
-                dump_ctx['backendIndicatorSnapshots'] = _trim_snap_map(
-                    dump_ctx.get('backendIndicatorSnapshots'), 20, 5
-                )
+                if has_edge:
+                    dump_ctx['indicatorSnapshots'] = _trim_snap_map(dump_ctx.get('indicatorSnapshots'), 12, 3)
+                else:
+                    dump_ctx['indicatorSnapshots'] = _trim_snap_map(dump_ctx.get('indicatorSnapshots'), 20, 5)
+                # Modal often has entry-only stack — keep compact.
             else:
                 ticks = dump_ctx.get('recentTicks')
                 if isinstance(ticks, list) and len(ticks) > 12:
@@ -242,11 +251,13 @@ class AIService:
                 candles = dump_ctx.get('recentCandles')
                 if isinstance(candles, list) and len(candles) > 40:
                     dump_ctx['recentCandles'] = candles[-40:]
-                dump_ctx['indicatorSnapshots'] = _trim_snap_map(dump_ctx.get('indicatorSnapshots'), 30, 12)
-                dump_ctx['backendIndicatorSnapshots'] = _trim_snap_map(
-                    dump_ctx.get('backendIndicatorSnapshots'), 30, 12
-                )
-            # Prefer keeping backendLatestReadings fully — compact and high signal.
+                if has_edge:
+                    dump_ctx['indicatorSnapshots'] = _trim_snap_map(dump_ctx.get('indicatorSnapshots'), 16, 6)
+                else:
+                    dump_ctx['indicatorSnapshots'] = _trim_snap_map(dump_ctx.get('indicatorSnapshots'), 30, 12)
+
+            dump_ctx.pop('backendIndicatorSnapshots', None)
+            # Keep aiEdge + aiEdgeStack + backendLatestReadings fully (compact, high signal).
 
             context_json = json.dumps(dump_ctx, separators=(',', ':'), sort_keys=True)
             dynamic_parts.append(f"TRADING_CONTEXT:\n{context_json}")

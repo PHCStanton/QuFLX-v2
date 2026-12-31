@@ -31,5 +31,13 @@ class REGION:
 
     def get_regions(self, demo: bool = True):
         if demo:
-            return [self.REGIONS["DEMO"]]
-        return [self.REGIONS["EUROPA"]]
+            urls = [self.REGIONS["DEMO"]]
+            if "DEMO_2" in self.REGIONS:
+                urls.append(self.REGIONS["DEMO_2"])
+            return urls
+        urls = [
+            url for name, url in self.REGIONS.items()
+            if not str(name).upper().startswith("DEMO")
+        ]
+        random.shuffle(urls)
+        return urls

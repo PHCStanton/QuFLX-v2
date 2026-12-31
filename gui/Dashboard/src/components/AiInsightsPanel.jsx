@@ -237,7 +237,9 @@ const AiInsightsPanel = () => {
     if (analysisFilters.entries) requirements.push('- IMMEDIATE ENTRIES: Check for high-conviction entries (Rate X/10). Specify Expiry (15s/30s/1m/etc).');
     if (analysisFilters.levels) requirements.push('- KEY LEVELS: Identify Limit/Stop order zones & Breakout levels.');
     if (analysisFilters.confluences) requirements.push('- CONFLUENCES: List matching indicators (EMA, RSI, BB, etc) confirming bias.');
-    if (analysisFilters.topDown) requirements.push('- TOP-DOWN ANALYSIS: Validate HTF trend before LTF entry.');
+    if (analysisFilters.topDown) requirements.push(
+      '- TOP-DOWN ANALYSIS (Insights): Walk HTF → mid → entry TF. State HTF bias, mid structure, entry trigger, confluence, invalidation, and expiry scaled to chart TF (not 15s scalps unless chart is 1m). Prefer aiEdgeStack when present.'
+    );
 
     if (requirements.length) {
       const prefix = prompt ? `${prompt}\n\n` : '';

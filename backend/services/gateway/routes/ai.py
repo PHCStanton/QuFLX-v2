@@ -14,8 +14,9 @@ from backend.services.ai.registry import AIProviderRegistry
 from backend.services.gateway.request_context import request_id_var
 from backend.utils.asset_utils import normalize_asset
 from backend.utils.indicator_utils import (
+    AI_EDGE_PROFILE,
+    build_ai_edge_stack,
     build_indicator_snapshots,
-    calculate_indicators_for_asset,
 )
 
 
@@ -392,11 +393,14 @@ async def ask_ai_stream(payload: Dict[str, Any] = Body(...), request: Request = 
 
 async def _inject_backend_indicators(context: Dict[str, Any], asset: Optional[str], timeframe: Optional[str], max_ctx_kb: Optional[int] = None) -> None:
     """
-    Inject backend TA-Lib / TechnicalIndicatorsPipeline snapshots as the source of truth
-    for Ask AI and AI Insights entry analysis.
+    Inject multi-TF AI Edge Pack as the source of truth for Ask AI / AI Insights.
 
-    Frontend chart indicators remain user reference only. FE series may be present in
-    context for UI state, but backend values always overwrite the analysis payload.
+    Runs lean ``ai_edge`` on entry TF (+ mid/htf when available), with HTF bars
+    aggregated from 1m when native CSVs are missing. Injects:
+      - ``aiEdge`` entry compact summary (primary scalars)
+      - ``aiEdgeStack`` multi-TF layers, alignment, expiry guidance
+      - short essential series tails on the entry TF
+      - ``backendLatestReadings`` for quick lookups
     """
     # Explicit opt-out only (e.g. Alert Dispatcher verification with pre-scanned tech).
     if context.get('skipBackendIndicators'):
@@ -425,29 +429,48 @@ async def _inject_backend_indicators(context: Dict[str, Any], asset: Optional[st
 
     try:
         normalized_asset = normalize_asset(asset)
-        result_df, row_count = await asyncio.to_thread(
-            calculate_indicators_for_asset,
+        # Modal: entry TF only for TTFT; Insights (or explicit HTF Entry preset): full stack.
+        force_higher = bool(
+            context.get('includeHigherTimeframes')
+            or context.get('include_higher_timeframes')
+            or str(context.get('askPresetId') or '').strip().lower() in {'htf_entry', 'htf_predict'}
+        )
+        include_higher = ui_mode != 'modal' or force_higher
+        stack = await asyncio.to_thread(
+            build_ai_edge_stack,
             normalized_asset,
             tf_min,
+            include_higher,
         )
-        # Token-aware tails: enough history for confluence without bloating modal TTFT.
-        if ui_mode == 'modal':
-            tail_count = 8
-        elif max_ctx_kb and max_ctx_kb <= 32:
-            tail_count = 10
-        else:
-            tail_count = 16
 
-        backend_snapshots = build_indicator_snapshots(result_df, tail_count=tail_count)
-        if not backend_snapshots:
+        entry_df = stack.pop('entry_df', None)
+        entry_pack = (stack.get('layers') or {}).get('entry') or {}
+        row_count = int(entry_pack.get('rows') or 0)
+
+        # Short tails from entry TF only (higher TFs are scalar layers in aiEdgeStack).
+        if ui_mode == 'modal':
+            tail_count = 5
+        elif max_ctx_kb and max_ctx_kb <= 32:
+            tail_count = 6
+        else:
+            tail_count = 8
+
+        backend_snapshots: Dict[str, list] = {}
+        if entry_df is not None:
+            backend_snapshots = build_indicator_snapshots(
+                entry_df,
+                tail_count=tail_count,
+                edge_only=True,
+            )
+
+        if not backend_snapshots and not entry_pack:
             logger.warning(
-                'Backend indicator injection: pipeline returned no snapshots for %s @ %sm',
+                'Backend indicator injection: empty edge pack for %s @ %sm',
                 normalized_asset,
                 tf_min,
             )
             return
 
-        # Latest scalar readings — easier for models than only series tails.
         latest_readings: Dict[str, Any] = {}
         for name, series in backend_snapshots.items():
             if isinstance(series, list) and series:
@@ -455,11 +478,31 @@ async def _inject_backend_indicators(context: Dict[str, Any], asset: Optional[st
                 if isinstance(last, dict) and 'value' in last:
                     latest_readings[name] = last['value']
 
-        # Backend is authoritative for analysis; FE series not merged on top.
+        # Prefer stack-level side/expiry on the primary aiEdge object for the model.
+        edge_pack = dict(entry_pack)
+        edge_pack['suggested_side'] = stack.get('suggested_side') or edge_pack.get('suggested_side')
+        edge_pack['alignment'] = stack.get('alignment')
+        edge_pack['suggested_expiry'] = (stack.get('expiry') or {}).get('suggested_label')
+        edge_pack['expiry_options'] = (stack.get('expiry') or {}).get('options_labels')
+
+        # Serializable stack for the model (no DataFrame).
+        stack_payload = {
+            'entry_tf': stack.get('entry_tf'),
+            'roles': stack.get('roles'),
+            'layers': stack.get('layers'),
+            'alignment': stack.get('alignment'),
+            'suggested_side': stack.get('suggested_side'),
+            'expiry': stack.get('expiry'),
+            'entry_source': stack.get('entry_source'),
+        }
+        if stack.get('errors'):
+            stack_payload['errors'] = stack['errors']
+
+        context['aiEdge'] = edge_pack
+        context['aiEdgeStack'] = stack_payload
         context['indicatorSnapshots'] = backend_snapshots
-        context['backendIndicatorSnapshots'] = backend_snapshots
         context['backendLatestReadings'] = latest_readings
-        context['indicatorSource'] = 'backend_talib_pipeline'
+        context['indicatorSource'] = 'backend_ai_edge_stack'
         context['backendDataInjected'] = True
         context['backendIndicatorMeta'] = {
             'asset': normalized_asset,
@@ -467,20 +510,24 @@ async def _inject_backend_indicators(context: Dict[str, Any], asset: Optional[st
             'rows': row_count,
             'series_count': len(backend_snapshots),
             'tail_count': tail_count,
+            'profile': AI_EDGE_PROFILE,
+            'stack_roles': list((stack.get('roles') or {}).keys()),
+            'include_higher': include_higher,
             'frontend_snapshots_ignored': len(fe_snapshots),
         }
-        # Drop heavy FE duplicate series from payload if present under other keys.
-        if 'frontendIndicatorSnapshots' in context:
-            context.pop('frontendIndicatorSnapshots', None)
+        context.pop('backendIndicatorSnapshots', None)
+        context.pop('frontendIndicatorSnapshots', None)
 
         logger.info(
-            'Injected backend TA-Lib indicators for %s %s: series=%d rows=%d ui=%s (FE snapshots ignored=%d)',
+            'Injected AI Edge Stack for %s %s: roles=%s align=%s side=%s expiry=%s series=%d ui=%s',
             normalized_asset,
             timeframe,
+            stack_payload.get('roles'),
+            stack_payload.get('alignment'),
+            stack_payload.get('suggested_side'),
+            (stack_payload.get('expiry') or {}).get('suggested_label'),
             len(backend_snapshots),
-            row_count,
             ui_mode or '-',
-            len(fe_snapshots),
         )
     except FileNotFoundError:
         logger.info('Backend indicator injection: no history file found for %s @ %sm', asset, tf_min)

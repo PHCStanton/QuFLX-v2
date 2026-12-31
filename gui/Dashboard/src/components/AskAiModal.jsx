@@ -42,19 +42,34 @@ RULES:
 Use ONLY the provided TradingContext. Be decisive and skimmable.`
   },
   {
-    id: 'full_report',
-    title: 'Full Confluence Report',
-    description: 'Deep dive for Insights Panel',
-    promptTemplate: ({ asset }) => `You are compiling a complete top-down report for ${asset} OTC on QuFLX v2.
-Rules:
-- Use ONLY provided multi-TF context (1h, 15m, 5m, 1m snapshots, current price, payout, time left).
-- Structure:
-  1. Higher Timeframe Bias (1h/15m/5m): trend, ADX strength, major S/R, regime (trending/ranging/choppy)
-  2. Lower Timeframe Triggers (1m/current): price action, best 3 indicators + values, momentum/volatility
-  3. Confluence Score (0–10): how many factors align (HTF + LTF)
-  4. Final Recommendation: Direction, Expiry, Target, Invalidation
-  5. Risk Summary: biggest risk + session/news note
-Keep total under 180 words. Be decisive — no hedging.`
+    // Replaces the old Top-Down / Full Confluence Report modal preset.
+    // Top-Down multi-step analysis remains available in AI Insights Panel.
+    id: 'htf_entry',
+    title: 'HTF Entry',
+    description: 'Higher-TF entry: bias, longer expiry, pending levels',
+    // Flag so Ask AI injects mid/htf edge stack even in modal mode.
+    includeHigherTimeframes: true,
+    promptTemplate: ({ asset, timeframe }) => `HTF ENTRY PREDICT for ${asset || 'current asset'} on ${timeframe || 'current timeframe'}.
+
+This is for HIGHER TIMEFRAME entries (chart ideally 5m / 15m / 30m / 1h) — NOT 15s/30s scalps.
+Prefer aiEdge + aiEdgeStack when present (HTF bias → mid structure → entry trigger).
+
+Provide this information FIRST:
+1. Immediate Entry — CALL or PUT, or WAIT if HTF fights entry
+2. Best expiry from: 5min, 15min, 30min, 1hour (use aiEdge.suggested_expiry / expiry_options when present; do not default to 1m)
+3. Rating from 1%–100% Confidence
+4. Invalidation — price level or condition that kills the trade
+5. Pending levels — specific price for next CALL/PUT if waiting (S/R or pullback)
+
+Provide this information LAST:
+RULES:
+1. Do NOT write a long top-down essay — keep it skimmable like Quick Predict.
+2. One line: HTF bias (aiEdgeStack.layers.htf or mid) — Up / Down / Neutral
+3. One line: Entry TF trigger (regime + 2–3 confluences max)
+4. If aiEdgeStack.alignment is mixed and HTF fights entry → prefer WAIT
+5. Major risk in one line only
+
+Use ONLY the provided TradingContext. Be decisive.`
   },
   {
     id: 'blitz_15s',
@@ -345,12 +360,18 @@ const AskAiModal = ({
       setIsThinking(true);
       setAnswer('');
       appendAiMessage({ role: 'user', content: prompt, meta: { asset, timeframe, imageSource: localImageSource } });
+      const preset = PRESETS.find((p) => p.id === selectedPresetId);
       const result = await onAsk({
         prompt,
         model: selectedModel,
         imageSourceOverride: localImageSource,
         forceImageDataUrl,
-        context: { customInstructions },
+        context: {
+          customInstructions,
+          // HTF Entry needs mid/htf stack even though modal is usually entry-only.
+          includeHigherTimeframes: Boolean(preset?.includeHigherTimeframes),
+          askPresetId: selectedPresetId,
+        },
         onChunk: (nextAnswer) => {
           setAnswer(nextAnswer);
         },
@@ -391,6 +412,7 @@ const AskAiModal = ({
     setError,
     selectedModel,
     customInstructions,
+    selectedPresetId,
   ]);
 
   useEffect(() => {
@@ -444,9 +466,7 @@ const AskAiModal = ({
     if (!preset) return;
     const next = preset.promptTemplate({ asset, timeframe });
     setAiDraftPrompt(next);
-    if (presetId === 'top_down') {
-      setActiveTab('ai_insights');
-    }
+    // Top-Down is Insights-only now; no modal redirect to that panel.
   };
 
   const handleContinueInPanel = () => {
@@ -698,7 +718,7 @@ const AskAiModal = ({
               )}
             </div>
             <div className="text-[11px] text-gray-500">
-              Use AI Insights for top-down analysis, multi-step plans, and follow-ups.
+              HTF Entry = longer-expiry setups. Use AI Insights for full top-down analysis and follow-ups.
             </div>
 
             {settings?.ai?.voiceInputMode !== 'off' && (

@@ -266,9 +266,10 @@ class TechnicalIndicatorsPipeline:
         df: pd.DataFrame,
         timeframe_min: int = 1,
         requested_indicators: Optional[List[str]] = None,
+        profile: Optional[str] = None,
     ) -> pd.DataFrame:
         """
-        Calculate all technical indicators for the given DataFrame.
+        Calculate technical indicators for the given DataFrame.
 
         Args:
             df: OHLCV DataFrame with columns [open, high, low, close, timestamp].
@@ -278,6 +279,8 @@ class TechnicalIndicatorsPipeline:
                 Fix 2: previously hardcoded to '1min', now uses the actual timeframe.
             requested_indicators: Optional frontend series keys. When provided,
                 only the required indicator families are calculated.
+            profile: Optional calculation profile. ``ai_edge`` runs a lean essential
+                set for Ask AI (skips Stoch/Williams/ROC/Schaff/CCI/WMA/dual periods).
         """
         try:
             if len(df) < 50:  # Minimal data check
@@ -298,6 +301,10 @@ class TechnicalIndicatorsPipeline:
             df = self.resample_to_grid(df, timeframe=pandas_alias)
             
             result_df = df.copy()
+            profile_key = str(profile or "").strip().lower()
+            if profile_key == "ai_edge":
+                return self._calculate_ai_edge_indicators(result_df)
+
             calculation_families = self._resolve_calculation_families(requested_indicators)
 
             if 'trend' in calculation_families:
@@ -317,6 +324,89 @@ class TechnicalIndicatorsPipeline:
             
         except Exception as e:
             self.logger.error(f"Error calculating indicators: {str(e)}")
+            return df
+
+    def _calculate_ai_edge_indicators(self, df: pd.DataFrame) -> pd.DataFrame:
+        """
+        Lean essential set for Ask AI — high-signal confluence only.
+
+        Skips oscillators and dual-period extras that bloat CPU and prompt size
+        without improving binary-options edge (Williams, ROC, Stoch, Schaff, CCI, WMA, …).
+        """
+        try:
+            close = df['close']
+
+            # Trend structure: EMAs + MACD + Bollinger
+            df['ema_16'] = close.ewm(span=self.params['ema_fast'], adjust=False).mean()
+            df['ema_21'] = close.ewm(span=self.params['ema_cross_fast'], adjust=False).mean()
+            df['ema_50'] = close.ewm(span=self.params['ema_cross_med'], adjust=False).mean()
+
+            if PANDAS_TA_AVAILABLE:
+                macd_data = ta.macd(
+                    close,
+                    fast=self.params['macd_fast'],
+                    slow=self.params['macd_slow'],
+                    signal=self.params['macd_signal'],
+                )
+                if macd_data is not None and not macd_data.empty:
+                    key = f"{self.params['macd_fast']}_{self.params['macd_slow']}_{self.params['macd_signal']}"
+                    df['macd'] = macd_data[f"MACD_{key}"]
+                    df['macd_signal'] = macd_data[f"MACDs_{key}"]
+                    df['macd_histogram'] = macd_data[f"MACDh_{key}"]
+
+                bb_data = ta.bbands(close, length=self.params['bb_period'], std=self.params['bb_std'])
+                if bb_data is not None and not bb_data.empty:
+                    bb_key = f"{self.params['bb_period']}_{self.params['bb_std']}"
+                    df['bb_lower'] = bb_data[f"BBL_{bb_key}"]
+                    df['bb_middle'] = bb_data[f"BBM_{bb_key}"]
+                    df['bb_upper'] = bb_data[f"BBU_{bb_key}"]
+                    df['bb_width'] = bb_data[f"BBB_{bb_key}"] / 100
+                    df['bb_percent'] = bb_data[f"BBP_{bb_key}"]
+
+                df['rsi_14'] = ta.rsi(close, length=self.params['rsi_period'])
+                df['atr_14'] = ta.atr(df['high'], df['low'], close, length=self.params['atr_period'])
+            else:
+                ema_fast = close.ewm(span=self.params['macd_fast'], adjust=False).mean()
+                ema_slow = close.ewm(span=self.params['macd_slow'], adjust=False).mean()
+                df['macd'] = ema_fast - ema_slow
+                df['macd_signal'] = df['macd'].ewm(span=self.params['macd_signal'], adjust=False).mean()
+                df['macd_histogram'] = df['macd'] - df['macd_signal']
+
+                df['bb_middle'] = close.rolling(window=self.params['bb_period']).mean()
+                std_dev = close.rolling(window=self.params['bb_period']).std()
+                df['bb_upper'] = df['bb_middle'] + (std_dev * self.params['bb_std'])
+                df['bb_lower'] = df['bb_middle'] - (std_dev * self.params['bb_std'])
+                bb_range = df['bb_upper'] - df['bb_lower']
+                df['bb_width'] = bb_range / df['bb_middle'].replace(0, np.nan)
+                df['bb_percent'] = (close - df['bb_lower']) / bb_range.replace(0, np.nan)
+
+                delta = close.diff()
+                gain = delta.where(delta > 0, 0).fillna(0)
+                loss = (-delta.where(delta < 0, 0)).fillna(0)
+                avg_gain = gain.ewm(alpha=1 / self.params['rsi_period'], adjust=False).mean()
+                avg_loss = loss.ewm(alpha=1 / self.params['rsi_period'], adjust=False).mean()
+                rs = avg_gain / avg_loss.replace(0, np.nan)
+                df['rsi_14'] = 100 - (100 / (1 + rs))
+
+                high_low = df['high'] - df['low']
+                high_close_prev = np.abs(df['high'] - close.shift(1))
+                low_close_prev = np.abs(df['low'] - close.shift(1))
+                df['true_range'] = np.maximum(high_low, np.maximum(high_close_prev, low_close_prev))
+                df['atr_14'] = df['true_range'].rolling(window=self.params['atr_period']).mean()
+
+            # True range needed by SuperTrend fallback / ADX
+            if 'true_range' not in df.columns:
+                high_low = df['high'] - df['low']
+                high_close_prev = np.abs(df['high'] - close.shift(1))
+                low_close_prev = np.abs(df['low'] - close.shift(1))
+                df['true_range'] = np.maximum(high_low, np.maximum(high_close_prev, low_close_prev))
+
+            df = self._calculate_adx(df)
+            df = self._calculate_custom_indicators(df)
+            df = self._calculate_support_resistance(df)
+            return df
+        except Exception as e:
+            self.logger.error(f"Error calculating AI edge indicators: {str(e)}", exc_info=True)
             return df
     
     def _calculate_trend_indicators(self, df: pd.DataFrame) -> pd.DataFrame:

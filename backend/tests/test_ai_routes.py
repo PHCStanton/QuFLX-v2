@@ -25,7 +25,7 @@ class MockAIService:
             supports_voice_server=spec.get("supports_voice_server", False),
             supports_vision=spec.get("supports_vision", True),
             max_ctx_kb=spec.get("max_ctx_kb", 150),
-            is_local=spec.get("is_local", False),
+            reasoning_effort=spec.get("reasoning_effort"),
         )
         self._enabled = True
         self._ask_result = ask_result
@@ -197,33 +197,81 @@ def test_ask_ai_route_grok_context_too_large(client_with_registry, mock_registry
     assert response.json()["code"] == "context_too_large"
 
 
+def _mock_edge_stack(result_df: pd.DataFrame, entry_tf: str = "1m", alignment: str = "bullish") -> dict:
+    """Build a stack payload like build_ai_edge_stack for injection tests."""
+    from backend.utils.indicator_utils import build_ai_edge_pack
+
+    pack = build_ai_edge_pack(result_df)
+    pack["tf"] = entry_tf
+    pack["rows"] = len(result_df)
+    pack["source"] = "native"
+    return {
+        "entry_tf": entry_tf,
+        "roles": {"entry": entry_tf, "mid": "5m", "htf": "15m"},
+        "layers": {
+            "entry": pack,
+            "mid": {**pack, "tf": "5m", "bias": alignment},
+            "htf": {**pack, "tf": "15m", "bias": alignment},
+        },
+        "alignment": alignment,
+        "suggested_side": pack.get("suggested_side") or "WAIT",
+        "expiry": {
+            "options_labels": ["1m", "3m", "5m"],
+            "suggested_label": "3m",
+            "options_seconds": [60, 180, 300],
+            "suggested_seconds": 180,
+        },
+        "entry_source": "native",
+        "entry_df": result_df,
+        "errors": None,
+    }
+
+
 @pytest.mark.asyncio
 async def test_inject_backend_indicators_supplements_empty_context():
-    context = {}
+    context = {"uiMode": "insights"}
     result_df = pd.DataFrame(
         {
             "timestamp": [1, 2, 3],
+            "close": [1.0, 1.1, 1.2],
             "rsi_14": [40.0, 41.0, 42.0],
             "ema_16": [10.0, 11.0, 12.0],
             "bb_middle": [20.0, 21.0, 22.0],
+            "adx": [20.0, 22.0, 28.0],
+            "plus_di": [15.0, 18.0, 25.0],
+            "minus_di": [20.0, 16.0, 12.0],
+            "supertrend_direction": ["down", "up", "up"],
+            "macd_histogram": [-0.1, 0.0, 0.2],
         }
     )
+    stack = _mock_edge_stack(result_df)
 
-    with patch("backend.services.gateway.routes.ai.asyncio.to_thread", new=AsyncMock(return_value=(result_df, 3))):
+    with patch("backend.services.gateway.routes.ai.asyncio.to_thread", new=AsyncMock(return_value=stack)):
         await ai_route._inject_backend_indicators(context, "EURUSD_otc", "1m")
 
     assert context["backendDataInjected"] is True
+    assert context["indicatorSource"] == "backend_ai_edge_stack"
+    assert "aiEdge" in context
+    assert "aiEdgeStack" in context
+    assert context["aiEdge"]["regime"] == "trending"
+    assert context["aiEdge"]["bias"] == "bullish"
+    assert context["aiEdgeStack"]["alignment"] == "bullish"
     assert "RSI" in context["indicatorSnapshots"]
     assert "EMA" in context["indicatorSnapshots"]
     assert "Bollinger Bands" in context["indicatorSnapshots"]
+    assert "CCI" not in context["indicatorSnapshots"]
+    assert "Williams %R" not in context["indicatorSnapshots"]
+    assert "backendIndicatorSnapshots" not in context
 
 
 @pytest.mark.asyncio
-async def test_inject_backend_indicators_preserves_frontend_values():
+async def test_inject_backend_indicators_overwrites_frontend_values():
+    """Backend edge pack is authoritative — FE series are ignored for analysis."""
     context = {
+        "uiMode": "modal",
         "indicatorSnapshots": {
             "RSI": [{"time": 99, "value": 77.7}],
-        }
+        },
     }
     result_df = pd.DataFrame(
         {
@@ -232,12 +280,14 @@ async def test_inject_backend_indicators_preserves_frontend_values():
             "macd_histogram": [0.1, 0.2, 0.3],
         }
     )
+    stack = _mock_edge_stack(result_df)
 
-    with patch("backend.services.gateway.routes.ai.asyncio.to_thread", new=AsyncMock(return_value=(result_df, 3))):
+    with patch("backend.services.gateway.routes.ai.asyncio.to_thread", new=AsyncMock(return_value=stack)):
         await ai_route._inject_backend_indicators(context, "EURUSD", "1m")
 
-    assert context["indicatorSnapshots"]["RSI"] == [{"time": 99, "value": 77.7}]
+    assert context["indicatorSnapshots"]["RSI"][-1]["value"] == 42.0
     assert "MACD Histogram" in context["indicatorSnapshots"]
+    assert context["backendIndicatorMeta"]["frontend_snapshots_ignored"] == 1
 
 
 @pytest.mark.asyncio
@@ -253,23 +303,71 @@ async def test_inject_backend_indicators_honors_skip_flag():
 
 @pytest.mark.asyncio
 async def test_inject_backend_indicators_normalizes_asset_and_supports_daily_timeframe():
-    context = {}
+    context = {"uiMode": "insights"}
     result_df = pd.DataFrame(
         {
             "timestamp": [1, 2, 3],
             "rsi_14": [40.0, 41.0, 42.0],
         }
     )
+    stack = _mock_edge_stack(result_df, entry_tf="1d")
 
-    with patch("backend.services.gateway.routes.ai.asyncio.to_thread", new=AsyncMock(return_value=(result_df, 3))) as mocked_to_thread:
+    with patch("backend.services.gateway.routes.ai.asyncio.to_thread", new=AsyncMock(return_value=stack)) as mocked_to_thread:
         await ai_route._inject_backend_indicators(context, "EURUSD_otc", "1d")
 
-    mocked_to_thread.assert_awaited_once_with(
-        ai_route.calculate_indicators_for_asset,
-        "EURUSDOTC",
-        1440,
-    )
+    mocked_to_thread.assert_awaited_once()
+    call_args = mocked_to_thread.await_args
+    # to_thread(build_ai_edge_stack, asset, tf_min, include_higher)
+    assert call_args.args[0] is ai_route.build_ai_edge_stack
+    assert call_args.args[1] == "EURUSDOTC"
+    assert call_args.args[2] == 1440
+    assert call_args.args[3] is True  # insights includes higher TFs
     assert context["backendDataInjected"] is True
+
+
+@pytest.mark.asyncio
+async def test_inject_backend_indicators_supports_1h_timeframe():
+    """1h must parse to 60 minutes so path resolution hits *_60m.csv."""
+    context = {"uiMode": "modal"}
+    result_df = pd.DataFrame(
+        {
+            "timestamp": [1, 2, 3],
+            "rsi_14": [50.0, 51.0, 52.0],
+            "adx": [30.0, 31.0, 32.0],
+        }
+    )
+    stack = _mock_edge_stack(result_df, entry_tf="1h")
+
+    with patch("backend.services.gateway.routes.ai.asyncio.to_thread", new=AsyncMock(return_value=stack)) as mocked_to_thread:
+        await ai_route._inject_backend_indicators(context, "AUDCAD_otc", "1h")
+
+    assert mocked_to_thread.await_args.args[2] == 60
+    assert mocked_to_thread.await_args.args[3] is False  # modal = entry only
+    assert context["backendDataInjected"] is True
+    assert context["backendIndicatorMeta"]["timeframe_min"] == 60
+    assert context["backendIndicatorMeta"]["profile"] == "ai_edge"
+
+
+@pytest.mark.asyncio
+async def test_inject_backend_indicators_htf_entry_preset_forces_higher_stack_in_modal():
+    """HTF Entry modal preset must request multi-TF stack even when uiMode is modal."""
+    context = {"uiMode": "modal", "askPresetId": "htf_entry", "includeHigherTimeframes": True}
+    result_df = pd.DataFrame(
+        {
+            "timestamp": [1, 2, 3],
+            "rsi_14": [50.0, 51.0, 52.0],
+            "adx": [30.0, 31.0, 32.0],
+        }
+    )
+    stack = _mock_edge_stack(result_df, entry_tf="15m")
+
+    with patch("backend.services.gateway.routes.ai.asyncio.to_thread", new=AsyncMock(return_value=stack)) as mocked_to_thread:
+        await ai_route._inject_backend_indicators(context, "EURUSD_otc", "15m")
+
+    assert mocked_to_thread.await_args.args[2] == 15
+    assert mocked_to_thread.await_args.args[3] is True  # forced higher stack
+    assert context["backendDataInjected"] is True
+    assert context["backendIndicatorMeta"]["include_higher"] is True
 
 
 @pytest.mark.asyncio
@@ -282,4 +380,5 @@ async def test_inject_backend_indicators_skips_missing_history():
     ):
         await ai_route._inject_backend_indicators(context, "EURUSD", "1m")
 
-    assert "backendDataInjected" not in context
+    assert context.get("backendDataInjected") is False
+    assert context.get("indicatorSource") == "frontend_fallback_or_none"

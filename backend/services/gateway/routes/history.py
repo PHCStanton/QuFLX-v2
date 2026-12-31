@@ -25,6 +25,33 @@ router = APIRouter()
 logger = logging.getLogger("gateway.history")
 
 
+def _schedule_ai_edge_warm(asset: str, timeframe_min: int) -> None:
+    """Fire-and-forget edge-pack cache warm so Ask AI hits a warm cache."""
+    try:
+        from backend.utils.indicator_utils import warm_ai_edge_cache
+
+        async def _run() -> None:
+            try:
+                ok = await asyncio.to_thread(warm_ai_edge_cache, asset, timeframe_min)
+                logger.debug(
+                    "AI edge warm asset=%s tf=%sm ok=%s",
+                    asset,
+                    timeframe_min,
+                    ok,
+                )
+            except Exception as exc:  # noqa: BLE001
+                logger.debug("AI edge warm failed asset=%s tf=%sm: %s", asset, timeframe_min, exc)
+
+        try:
+            loop = asyncio.get_running_loop()
+            loop.create_task(_run())
+        except RuntimeError:
+            # No running loop (sync context) — skip; Ask AI will compute on demand.
+            pass
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("AI edge warm schedule failed: %s", exc)
+
+
 def _parse_timeframe_minutes(value: int | str, *, route_name: str) -> int:
     if isinstance(value, int):
         return max(1, int(value))
@@ -270,6 +297,10 @@ async def get_history(
             for r in candles:
                 if "timeframe" not in r:
                     r["timeframe"] = target_tf_str
+
+        # Warm AI edge cache in background (non-blocking) for faster Ask AI.
+        if candles:
+            _schedule_ai_edge_warm(asset, timeframe_min)
 
         return {
             "ok": True,

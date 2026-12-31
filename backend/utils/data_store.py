@@ -27,17 +27,90 @@ CANDLE_COLUMNS = [
     "session_id", "source", "created_at"
 ]
 
-def get_candle_path(asset: str, timeframe_str: str) -> Path:
-    """Get the file path for a specific asset and timeframe."""
-    asset_clean = normalize_asset(asset)
-    if not asset_clean:
-        raise ValueError(f"Cannot normalize asset: {asset!r}")
+def normalize_timeframe_str(timeframe_str: str) -> str:
+    """
+    Canonical candle filename timeframe token.
 
+    History writers and the indicators route always use minute form (`60m`, `240m`,
+    `1440m`). UI may send `1h` / `4h` / `1d` — normalize so path lookup never misses
+    an existing CSV solely due to label aliasing.
+    """
     tf = str(timeframe_str).strip().lower()
     if not tf:
         raise ValueError(f"Invalid timeframe string: {timeframe_str!r}")
 
-    return CANDLES_DIR / f"{asset_clean}_{tf}.csv"
+    # Explicit aliases first (covers odd legacy labels).
+    aliases = {
+        "1h": "60m",
+        "60m": "60m",
+        "4h": "240m",
+        "240m": "240m",
+        "1d": "1440m",
+        "1440m": "1440m",
+        "d": "1440m",
+    }
+    if tf in aliases:
+        return aliases[tf]
+
+    if tf.endswith("h") and tf[:-1].isdigit():
+        return f"{max(1, int(tf[:-1]) * 60)}m"
+    if tf.endswith("d") and tf[:-1].isdigit():
+        return f"{max(1, int(tf[:-1]) * 1440)}m"
+    if tf.endswith("m") and tf[:-1].isdigit():
+        return f"{max(1, int(tf[:-1]))}m"
+    if tf.isdigit():
+        return f"{max(1, int(tf))}m"
+
+    return tf
+
+
+def timeframe_path_candidates(timeframe_str: str) -> list:
+    """
+    Ordered path suffixes to try when resolving a candle CSV.
+
+    Canonical minute form is preferred for reads/writes. Legacy aliases
+    (`1h`, `4h`, `1d`) are tried as fallbacks for older files if present.
+    """
+    canonical = normalize_timeframe_str(timeframe_str)
+    candidates = [canonical]
+
+    reverse_aliases = {
+        "60m": ["1h"],
+        "240m": ["4h"],
+        "1440m": ["1d"],
+    }
+    for alt in reverse_aliases.get(canonical, []):
+        if alt not in candidates:
+            candidates.append(alt)
+
+    # If caller already passed a non-canonical form, include it too.
+    raw = str(timeframe_str).strip().lower()
+    if raw and raw not in candidates:
+        candidates.append(raw)
+
+    return candidates
+
+
+def get_candle_path(asset: str, timeframe_str: str) -> Path:
+    """
+    Get the file path for a specific asset and timeframe.
+
+    Returns the first existing candidate path when aliases differ (e.g. `1h` vs
+    `60m`). If none exist, returns the canonical minute-form path (used for writes).
+    """
+    asset_clean = normalize_asset(asset)
+    if not asset_clean:
+        raise ValueError(f"Cannot normalize asset: {asset!r}")
+
+    candidates = timeframe_path_candidates(timeframe_str)
+    canonical_path = CANDLES_DIR / f"{asset_clean}_{candidates[0]}.csv"
+
+    for token in candidates:
+        path = CANDLES_DIR / f"{asset_clean}_{token}.csv"
+        if path.exists():
+            return path
+
+    return canonical_path
 
 def get_session_path() -> Path:
     """Get the path to the sessions JSONL file."""
@@ -48,18 +121,13 @@ def generate_session_id() -> str:
     return f"sess_{uuid.uuid4().hex[:8]}"
 
 def timeframe_to_str(minutes: int) -> str:
-    """Convert integer minutes to string timeframe representation."""
-    mapping = {
-        1: "1m",
-        3: "3m",
-        5: "5m",
-        15: "15m",
-        30: "30m",
-        60: "1h",
-        240: "4h",
-        1440: "1d"
-    }
-    return mapping.get(minutes, f"{minutes}m")
+    """
+    Convert integer minutes to canonical storage timeframe string.
+
+    Always `{N}m` so history, indicators, and Ask AI share one filename scheme
+    (`60m` not `1h`, `240m` not `4h`, `1440m` not `1d`).
+    """
+    return f"{max(1, int(minutes))}m"
 
 def log_session(session_data: Dict[str, Any]) -> None:
     """Log a collection session to the sessions JSONL file."""
@@ -131,11 +199,19 @@ def upsert_candles(asset: str, timeframe_str: str, candles: List[Dict[str, Any]]
     if not asset_clean:
         raise ValueError(f"Cannot normalize asset: {asset!r}")
 
-    tf = str(timeframe_str).strip().lower()
-    if not tf:
-        raise ValueError(f"Invalid timeframe string: {timeframe_str!r}")
-
+    # Prefer get_candle_path (tests may patch it). If resolution landed on a legacy
+    # alias file (1h/4h/1d), redirect the write to the canonical minute form so new
+    # data always consolidates into *_60m.csv / *_240m.csv / *_1440m.csv.
+    tf = normalize_timeframe_str(timeframe_str)
     path = get_candle_path(asset_clean, tf)
+    legacy_by_canonical = {
+        "60m": "_1h.csv",
+        "240m": "_4h.csv",
+        "1440m": "_1d.csv",
+    }
+    legacy_suffix = legacy_by_canonical.get(tf)
+    if legacy_suffix and path.name.endswith(legacy_suffix):
+        path = path.parent / f"{asset_clean}_{tf}.csv"
     created_at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     
     # Format incoming candles
@@ -219,10 +295,17 @@ def delete_candles(asset: str, timeframe_str: Optional[str] = None) -> int:
 
     files_deleted = 0
     if timeframe_str:
-        path = get_candle_path(asset_clean, timeframe_str)
-        if path.exists():
-            path.unlink()
-            files_deleted += 1
+        # Delete every alias candidate so legacy 1h/4h/1d files do not linger.
+        seen = set()
+        for token in timeframe_path_candidates(timeframe_str):
+            path = CANDLES_DIR / f"{asset_clean}_{token}.csv"
+            key = str(path)
+            if key in seen:
+                continue
+            seen.add(key)
+            if path.exists():
+                path.unlink()
+                files_deleted += 1
     else:
         for path in CANDLES_DIR.glob(f"{asset_clean}_*.csv"):
             if path.exists():

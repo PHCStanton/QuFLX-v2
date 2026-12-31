@@ -44,6 +44,8 @@ const fmt = {
   },
 };
 
+// Includes longer expiries for higher-timeframe charts (15m/30m/1h).
+// Platform must accept the value; invalid platform values surface as trade errors.
 const EXPIRY_PRESETS = [
   { label: '5s', value: 5 },
   { label: '15s', value: 15 },
@@ -51,6 +53,9 @@ const EXPIRY_PRESETS = [
   { label: '1m', value: 60 },
   { label: '3m', value: 180 },
   { label: '5m', value: 300 },
+  { label: '15m', value: 900 },
+  { label: '30m', value: 1800 },
+  { label: '1h', value: 3600 },
 ];
 
 // ─── Small pieces ───────────────────────────────────────────────────────────
@@ -586,8 +591,8 @@ const LiveTradingPanel = () => {
             </button>
           </div>
 
-          {/* Expiry chips */}
-          <div className="grid grid-cols-6 gap-1.5">
+          {/* Expiry chips — short + HTF (15m/30m/1h) */}
+          <div className="grid grid-cols-5 gap-1.5 sm:grid-cols-9">
             {EXPIRY_PRESETS.map((p) => (
               <button
                 key={p.value}

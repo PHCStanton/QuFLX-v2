@@ -90,10 +90,11 @@ class WebsocketClient(object):
                     async with websockets.connect(
                             url,
                             ssl=ssl_context,
+                            open_timeout=20,
                             additional_headers={
                                 "Origin": "https://pocketoption.com",
                                 "Cache-Control": "no-cache",
-                                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
+                                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/152.0.0.0 Safari/537.36"
                             }
                     ) as ws:
                         self.websocket = ws
